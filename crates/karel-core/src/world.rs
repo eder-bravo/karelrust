@@ -23,7 +23,7 @@ use crate::error::{CoreError, RuntimeErrorKind};
 use crate::limits::WorldBounds;
 
 /// 1-based grid coordinate where `(1, 1)` is the bottom-left corner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Coord {
     pub x: u32,
     pub y: u32,
@@ -33,6 +33,22 @@ impl Coord {
     /// Creates a new coordinate.
     pub const fn new(x: u32, y: u32) -> Self {
         Self { x, y }
+    }
+}
+
+impl Ord for Coord {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let a = ((self.x as u64) << 32) | (self.y as u64);
+        let b = ((other.x as u64) << 32) | (other.y as u64);
+        a.cmp(&b)
+    }
+}
+
+impl PartialOrd for Coord {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -195,6 +211,9 @@ impl BeeperCount {
     }
 }
 
+/// Shared empty wall set returned by [`World::all_walls`] for wall-less worlds.
+static EMPTY_WALLS: BTreeSet<WallEdge> = BTreeSet::new();
+
 /// Complete deterministic state of a Karel world.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "WorldInput")]
@@ -206,7 +225,9 @@ pub struct World {
     karel_bag: BeeperCount,
     #[serde(with = "beepers_serde")]
     beepers: BTreeMap<Coord, BeeperCount>,
-    walls: Arc<BTreeSet<WallEdge>>,
+    // `None` when empty so wall-less worlds never allocate or refcount an `Arc`.
+    #[serde(serialize_with = "walls_serde::serialize")]
+    walls: Option<Arc<BTreeSet<WallEdge>>>,
     // Private write-back slot. Both VMs flush before exposing the world.
     #[serde(skip)]
     pending: Option<BeeperCount>,
@@ -243,7 +264,7 @@ impl TryFrom<WorldInput> for World {
             karel_dir,
             karel_bag,
             beepers,
-            walls: Arc::new(walls),
+            walls: (!walls.is_empty()).then(|| Arc::new(walls)),
             pending: None,
         };
         world.validate()?;
@@ -294,6 +315,28 @@ mod beepers_serde {
     }
 }
 
+mod walls_serde {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use serde::{Serialize, Serializer};
+
+    use super::{EMPTY_WALLS, WallEdge};
+
+    pub fn serialize<S>(
+        walls: &Option<Arc<BTreeSet<WallEdge>>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match walls {
+            Some(walls) => walls.as_ref().serialize(serializer),
+            None => EMPTY_WALLS.serialize(serializer),
+        }
+    }
+}
+
 impl World {
     /// Creates a new world validated against [`WorldBounds::default`].
     pub fn new(
@@ -337,7 +380,7 @@ impl World {
             karel_dir,
             karel_bag,
             beepers: BTreeMap::new(),
-            walls: Arc::default(),
+            walls: None,
             pending: None,
         };
         world.ensure_valid_coord(karel_pos)?;
@@ -407,16 +450,18 @@ impl World {
         for &coord in self.beepers.keys() {
             self.ensure_valid_coord(coord)?;
         }
-        for &edge in self.walls.iter() {
-            let dir = match edge.side {
-                WallSide::North => Direction::North,
-                WallSide::East => Direction::East,
-            };
-            if WallEdge::canonical(self.width, self.height, edge.coord, dir) != Some(edge) {
-                return Err(CoreError::InvalidWall {
-                    from: edge.coord,
-                    direction: dir,
-                });
+        if let Some(walls) = &self.walls {
+            for &edge in walls.iter() {
+                let dir = match edge.side {
+                    WallSide::North => Direction::North,
+                    WallSide::East => Direction::East,
+                };
+                if WallEdge::canonical(self.width, self.height, edge.coord, dir) != Some(edge) {
+                    return Err(CoreError::InvalidWall {
+                        from: edge.coord,
+                        direction: dir,
+                    });
+                }
             }
         }
         Ok(())
@@ -438,13 +483,15 @@ impl World {
     /// Checks whether moving from `coord` in `dir` is blocked by either the
     /// implicit outer border or a bilateral internal wall.
     pub fn is_blocked(&self, coord: Coord, dir: Direction) -> bool {
-        self.destination(coord, dir).is_err()
-    }
-    #[inline]
-    fn destination(&self, c: Coord, dir: Direction) -> Result<Coord, RuntimeErrorKind> {
-        if !self.contains(c) {
-            return Err(RuntimeErrorKind::InvalidCoordinate);
+        if !self.contains(coord) {
+            return true;
         }
+        self.destination_valid(coord, dir).is_err()
+    }
+
+    #[inline]
+    fn destination_valid(&self, c: Coord, dir: Direction) -> Result<Coord, RuntimeErrorKind> {
+        debug_assert!(self.contains(c));
         let (next, origin, side) = match dir {
             Direction::North if c.y < self.height => (Coord::new(c.x, c.y + 1), c, WallSide::North),
             Direction::East if c.x < self.width => (Coord::new(c.x + 1, c.y), c, WallSide::East),
@@ -458,8 +505,8 @@ impl World {
             }
             _ => return Err(RuntimeErrorKind::BlockedByBorder),
         };
-        if !self.walls.is_empty()
-            && self.walls.contains(&WallEdge {
+        if let Some(walls) = &self.walls
+            && walls.contains(&WallEdge {
                 coord: origin,
                 side,
             })
@@ -472,8 +519,11 @@ impl World {
     /// Checks whether an internal wall exists between `from` and its neighbor in `dir`.
     pub fn has_internal_wall(&self, from: Coord, dir: Direction) -> Result<bool, CoreError> {
         self.ensure_valid_coord(from)?;
+        let Some(walls) = &self.walls else {
+            return Ok(false);
+        };
         Ok(WallEdge::canonical(self.width, self.height, from, dir)
-            .is_some_and(|edge| self.walls.contains(&edge)))
+            .is_some_and(|edge| walls.contains(&edge)))
     }
 
     /// Adds a bilateral internal wall between `from` and its neighbor in `dir`.
@@ -487,7 +537,18 @@ impl World {
                 direction: dir,
             },
         )?;
-        Arc::make_mut(&mut self.walls).insert(edge);
+        match &mut self.walls {
+            Some(walls) => {
+                if !walls.contains(&edge) {
+                    Arc::make_mut(walls).insert(edge);
+                }
+            }
+            None => {
+                let mut walls = BTreeSet::new();
+                walls.insert(edge);
+                self.walls = Some(Arc::new(walls));
+            }
+        }
         Ok(())
     }
 
@@ -502,14 +563,24 @@ impl World {
                 direction: dir,
             },
         )?;
-        Ok(Arc::make_mut(&mut self.walls).remove(&edge))
+        let Some(walls) = &mut self.walls else {
+            return Ok(false);
+        };
+        if !walls.contains(&edge) {
+            return Ok(false);
+        }
+        let removed = Arc::make_mut(walls).remove(&edge);
+        if walls.is_empty() {
+            self.walls = None;
+        }
+        Ok(removed)
     }
 
     #[inline]
     fn clear_from_karel(&self, dir: Direction) -> bool {
         // Karel's position is checked on construction and on every edit.
         // A sensor in an open world only needs the border comparison.
-        if self.walls.is_empty() {
+        if self.walls.is_none() {
             let p = self.karel_pos;
             return match dir {
                 Direction::North => p.y < self.height,
@@ -518,7 +589,7 @@ impl World {
                 Direction::West => p.x > 1,
             };
         }
-        self.destination(self.karel_pos, dir).is_ok()
+        self.destination_valid(self.karel_pos, dir).is_ok()
     }
 
     pub fn is_front_clear(&self) -> bool {
@@ -540,6 +611,7 @@ impl World {
     }
 
     /// Returns the beeper count at Karel's current cell.
+    #[inline]
     pub fn beepers_at_karel(&self) -> BeeperCount {
         if let Some(n) = self.pending {
             return n;
@@ -603,7 +675,10 @@ impl World {
 
     /// Returns all canonical internal walls in deterministic order.
     pub fn all_walls(&self) -> &BTreeSet<WallEdge> {
-        &self.walls
+        match &self.walls {
+            Some(walls) => walls,
+            None => &EMPTY_WALLS,
+        }
     }
 
     /// Returns the total number of beepers on the ground if all cells are finite.
@@ -620,7 +695,7 @@ impl World {
     ///
     /// Leaves the world unmodified if blocked by the perimeter border or an internal wall.
     pub fn try_move(&mut self) -> Result<(), RuntimeErrorKind> {
-        let next = self.destination(self.karel_pos, self.karel_dir)?;
+        let next = self.destination_valid(self.karel_pos, self.karel_dir)?;
         self.flush_cell();
         self.karel_pos = next;
         Ok(())
@@ -628,7 +703,8 @@ impl World {
 
     #[inline]
     pub(crate) fn flush_cell(&mut self) {
-        if let Some(n) = self.pending.take() {
+        if let Some(n) = self.pending {
+            self.pending = None;
             if n.is_zero() {
                 self.beepers.remove(&self.karel_pos);
             } else {
@@ -637,6 +713,7 @@ impl World {
         }
     }
     // The only cell a primitive can change is the one Karel currently occupies.
+    #[inline]
     pub(crate) fn transfer(&mut self, pick: bool, limit: u32) -> Result<(), RuntimeErrorKind> {
         let cell = self.beepers_at_karel();
         let (src, dst, empty, full) = if pick {
@@ -655,10 +732,10 @@ impl World {
             )
         };
         let src = src.checked_dec().ok_or(empty)?;
-        if dst.as_finite().is_some_and(|n| n >= limit) {
+        let dst = dst.checked_inc().ok_or(full)?;
+        if dst.as_finite().is_some_and(|n| n > limit) {
             return Err(full);
         }
-        let dst = dst.checked_inc().ok_or(full)?;
         self.pending = Some(if pick { src } else { dst });
         self.karel_bag = if pick { dst } else { src };
         Ok(())
@@ -672,69 +749,229 @@ impl World {
     /// Attempts to pick up one beeper from Karel's current cell into Karel's bag.
     ///
     /// Validates both cell availability and bag capacity before mutating state.
+    #[inline]
     pub fn try_pick_beeper(&mut self) -> Result<(), RuntimeErrorKind> {
-        self.pick_with_limit(u32::MAX)
-    }
-    pub(crate) fn pick_with_limit(&mut self, limit: u32) -> Result<(), RuntimeErrorKind> {
-        if !self.contains(self.karel_pos) {
-            return Err(RuntimeErrorKind::InvalidCoordinate);
-        }
-        let std::collections::btree_map::Entry::Occupied(mut entry) =
-            self.beepers.entry(self.karel_pos)
-        else {
+        debug_assert!(self.contains(self.karel_pos));
+        let Some(cell) = self.beepers.get_mut(&self.karel_pos) else {
             return Err(RuntimeErrorKind::EmptyBeeperCell);
         };
-        let next = entry
-            .get()
-            .checked_dec()
-            .ok_or(RuntimeErrorKind::EmptyBeeperCell)?;
-        if self.karel_bag.as_finite().is_some_and(|n| n >= limit) {
-            return Err(RuntimeErrorKind::BagOverflow);
+        match *cell {
+            BeeperCount::Finite(0) => return Err(RuntimeErrorKind::EmptyBeeperCell),
+            BeeperCount::Finite(ref mut n) => {
+                if let BeeperCount::Finite(ref mut bag) = self.karel_bag {
+                    *bag = bag.checked_add(1).ok_or(RuntimeErrorKind::BagOverflow)?;
+                }
+                if *n == 1 {
+                    self.beepers.remove(&self.karel_pos);
+                } else {
+                    *n -= 1;
+                }
+            }
+            BeeperCount::Infinite => {
+                if let BeeperCount::Finite(ref mut bag) = self.karel_bag {
+                    *bag = bag.checked_add(1).ok_or(RuntimeErrorKind::BagOverflow)?;
+                }
+            }
         }
-        let bag = self
-            .karel_bag
-            .checked_inc()
-            .ok_or(RuntimeErrorKind::BagOverflow)?;
-        if next.is_zero() {
-            entry.remove();
-        } else {
-            *entry.get_mut() = next
-        }
-        self.karel_bag = bag;
         Ok(())
     }
 
     /// Attempts to put down one beeper from Karel's bag onto Karel's current cell.
     ///
     /// Validates both bag availability and cell capacity before mutating state.
+    #[inline]
     pub fn try_put_beeper(&mut self) -> Result<(), RuntimeErrorKind> {
-        self.put_with_limit(u32::MAX)
-    }
-    pub(crate) fn put_with_limit(&mut self, limit: u32) -> Result<(), RuntimeErrorKind> {
-        use std::collections::btree_map::Entry;
-        if !self.contains(self.karel_pos) {
-            return Err(RuntimeErrorKind::InvalidCoordinate);
-        }
-        let bag = self
-            .karel_bag
-            .checked_dec()
-            .ok_or(RuntimeErrorKind::EmptyBeeperBag)?;
-        match self.beepers.entry(self.karel_pos) {
-            Entry::Vacant(e) => {
-                e.insert(BeeperCount::Finite(1));
+        debug_assert!(self.contains(self.karel_pos));
+        let next_bag = match self.karel_bag {
+            BeeperCount::Finite(0) => return Err(RuntimeErrorKind::EmptyBeeperBag),
+            BeeperCount::Finite(n) => Some(n - 1),
+            BeeperCount::Infinite => None,
+        };
+        if !self.beepers.is_empty()
+            && let Some(cell) = self.beepers.get_mut(&self.karel_pos)
+        {
+            if let BeeperCount::Finite(ref mut n) = *cell {
+                *n = n.checked_add(1).ok_or(RuntimeErrorKind::BeeperOverflow)?;
             }
-            Entry::Occupied(mut e) => {
-                if e.get().as_finite().is_some_and(|n| n >= limit) {
-                    return Err(RuntimeErrorKind::BeeperOverflow);
-                }
-                let next = e
-                    .get()
-                    .checked_inc()
-                    .ok_or(RuntimeErrorKind::BeeperOverflow)?;
-                *e.get_mut() = next;
+            if let Some(bag) = next_bag {
+                self.karel_bag = BeeperCount::Finite(bag);
             }
+            return Ok(());
         }
-        self.karel_bag = bag;
+        if let Some(bag) = next_bag {
+            self.karel_bag = BeeperCount::Finite(bag);
+        }
+        self.beepers.insert(self.karel_pos, BeeperCount::Finite(1));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coord_ord_matches_lexicographic_tuple_order() {
+        let vals = [0, 1, 2, 100, u32::MAX / 2, u32::MAX - 1, u32::MAX];
+        let coords: Vec<Coord> = vals
+            .iter()
+            .flat_map(|&x| vals.iter().map(move |&y| Coord::new(x, y)))
+            .collect();
+        for &a in &coords {
+            for &b in &coords {
+                let expected = (a.x, a.y).cmp(&(b.x, b.y));
+                assert_eq!(a.cmp(&b), expected, "{a:?} vs {b:?}");
+                assert_eq!(a.partial_cmp(&b), Some(expected));
+                assert_eq!(a == b, expected.is_eq());
+            }
+        }
+    }
+
+    #[test]
+    fn option_arc_walls_canonical_equality_serde_and_cow() {
+        let empty = World::new(
+            4,
+            4,
+            Coord::new(1, 1),
+            Direction::East,
+            BeeperCount::Finite(0),
+        )
+        .unwrap();
+        assert!(empty.walls.is_none());
+        assert!(empty.all_walls().is_empty());
+
+        let mut edited = empty.clone();
+        assert!(
+            !edited
+                .remove_wall(Coord::new(1, 1), Direction::East)
+                .unwrap()
+        );
+        assert!(edited.walls.is_none());
+
+        edited.add_wall(Coord::new(1, 1), Direction::East).unwrap();
+        let shared = edited.clone();
+        assert!(Arc::ptr_eq(
+            edited.walls.as_ref().unwrap(),
+            shared.walls.as_ref().unwrap()
+        ));
+
+        // No-op duplicate add / absent remove preserve shared Arc without cloning.
+        edited.add_wall(Coord::new(2, 1), Direction::West).unwrap();
+        assert!(
+            !edited
+                .remove_wall(Coord::new(2, 2), Direction::North)
+                .unwrap()
+        );
+        assert!(Arc::ptr_eq(
+            edited.walls.as_ref().unwrap(),
+            shared.walls.as_ref().unwrap()
+        ));
+
+        // Removing the last wall restores canonical None, equality, and JSON format.
+        assert!(
+            edited
+                .remove_wall(Coord::new(1, 1), Direction::East)
+                .unwrap()
+        );
+        assert!(edited.walls.is_none());
+        assert_eq!(edited, empty);
+        assert_eq!(shared.all_walls().len(), 1);
+        assert_eq!(
+            serde_json::to_string(&edited).unwrap(),
+            serde_json::to_string(&empty).unwrap()
+        );
+        let roundtrip: World =
+            serde_json::from_str(&serde_json::to_string(&empty).unwrap()).unwrap();
+        assert!(roundtrip.walls.is_none());
+        assert_eq!(roundtrip, empty);
+    }
+
+    #[test]
+    fn pick_put_error_precedence_and_atomicity() {
+        let mut w = World::new(
+            3,
+            3,
+            Coord::new(1, 1),
+            Direction::East,
+            BeeperCount::Finite(u32::MAX),
+        )
+        .unwrap();
+
+        // Empty cell takes precedence over full bag.
+        let snap = w.clone();
+        assert_eq!(w.try_pick_beeper(), Err(RuntimeErrorKind::EmptyBeeperCell));
+        assert_eq!(w, snap);
+
+        // Full bag fails atomically without removing a count-1 cell.
+        w.set_beepers(Coord::new(1, 1), BeeperCount::Finite(1))
+            .unwrap();
+        let snap = w.clone();
+        assert_eq!(w.try_pick_beeper(), Err(RuntimeErrorKind::BagOverflow));
+        assert_eq!(w, snap);
+
+        // Empty bag takes precedence over full cell.
+        w.set_bag(BeeperCount::Finite(0));
+        w.set_beepers(Coord::new(1, 1), BeeperCount::Finite(u32::MAX))
+            .unwrap();
+        let snap = w.clone();
+        assert_eq!(w.try_put_beeper(), Err(RuntimeErrorKind::EmptyBeeperBag));
+        assert_eq!(w, snap);
+
+        // Infinite cell with full bag errors without mutating; finite bag updates cleanly.
+        w.set_beepers(Coord::new(1, 1), BeeperCount::Infinite)
+            .unwrap();
+        w.set_bag(BeeperCount::Finite(u32::MAX));
+        let snap = w.clone();
+        assert_eq!(w.try_pick_beeper(), Err(RuntimeErrorKind::BagOverflow));
+        assert_eq!(w, snap);
+
+        w.set_bag(BeeperCount::Finite(5));
+        w.try_pick_beeper().unwrap();
+        assert_eq!(w.karel_bag(), BeeperCount::Finite(6));
+        assert_eq!(w.beepers_at_karel(), BeeperCount::Infinite);
+        w.try_put_beeper().unwrap();
+        assert_eq!(w.karel_bag(), BeeperCount::Finite(5));
+        assert_eq!(w.beepers_at_karel(), BeeperCount::Infinite);
+
+        // Infinite bag decrements count-2 to 1 and removes count-1 canonically.
+        w.set_bag(BeeperCount::Infinite);
+        w.set_beepers(Coord::new(1, 1), BeeperCount::Finite(2))
+            .unwrap();
+        w.try_pick_beeper().unwrap();
+        assert_eq!(w.beepers_at_karel(), BeeperCount::Finite(1));
+        assert_eq!(w.karel_bag(), BeeperCount::Infinite);
+        w.try_pick_beeper().unwrap();
+        assert!(w.all_beepers().is_empty());
+        assert_eq!(w.karel_bag(), BeeperCount::Infinite);
+        w.try_put_beeper().unwrap();
+        assert_eq!(w.beepers_at_karel(), BeeperCount::Finite(1));
+        assert_eq!(w.karel_bag(), BeeperCount::Infinite);
+    }
+
+    #[test]
+    fn transfer_limit_boundaries() {
+        let mut w = World::new(
+            2,
+            2,
+            Coord::new(1, 1),
+            Direction::East,
+            BeeperCount::Finite(10),
+        )
+        .unwrap();
+        w.set_beepers(Coord::new(1, 1), BeeperCount::Finite(9))
+            .unwrap();
+        // limit == 0 rejects any finite increment.
+        assert_eq!(w.transfer(false, 0), Err(RuntimeErrorKind::BeeperOverflow));
+        assert_eq!(w.transfer(true, 10), Err(RuntimeErrorKind::BagOverflow));
+        // Exact limit succeeds at limit - 1, rejects at limit.
+        w.transfer(false, 10).unwrap();
+        assert_eq!(w.beepers_at_karel(), BeeperCount::Finite(10));
+        assert_eq!(w.karel_bag(), BeeperCount::Finite(9));
+        assert_eq!(w.transfer(false, 10), Err(RuntimeErrorKind::BeeperOverflow));
+        w.flush_cell();
+        assert_eq!(
+            w.beepers_at(Coord::new(1, 1)).unwrap(),
+            BeeperCount::Finite(10)
+        );
     }
 }
