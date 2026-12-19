@@ -64,12 +64,17 @@ fn aliases(m: &Module) -> BTreeMap<String, String> {
     }
     names
 }
-struct Printer {
+struct Printer<'a> {
     s: String,
     java: bool,
     aliases: BTreeMap<String, String>,
+    zero_arg_fns: BTreeSet<&'a str>,
+    params: &'a [String],
 }
-impl Printer {
+impl<'a> Printer<'a> {
+    fn is_zero_arg_call(&self, name: &str) -> bool {
+        self.java && !self.params.iter().any(|p| p == name) && self.zero_arg_fns.contains(name)
+    }
     fn name(&self, x: &str) -> String {
         if self.java {
             return x.to_owned();
@@ -82,7 +87,13 @@ impl Printer {
     fn expr(&self, e: &Expr) -> String {
         match e {
             Expr::Number(n) => n.to_string(),
-            Expr::Name(name) => self.name(name),
+            Expr::Name(name) => {
+                let mut s = self.name(name);
+                if self.is_zero_arg_call(name) {
+                    s.push_str("()");
+                }
+                s
+            }
             Expr::Apply(name, args) => {
                 let op = self.name(name);
                 let values = args.iter().map(|e| self.expr(e)).collect::<Vec<_>>();
@@ -135,7 +146,7 @@ impl Printer {
                     let cmd = match kind {
                         Kind::Invoke(e) => {
                             let mut s = self.expr(e);
-                            if self.java && matches!(e, Expr::Name(_)) {
+                            if self.java && matches!(e, Expr::Name(_)) && !s.ends_with("()") {
                                 s.push_str("()")
                             }
                             s
@@ -185,6 +196,16 @@ fn render(m: &Module, dialect: Dialect) -> String {
         s: String::new(),
         java,
         aliases: if java { BTreeMap::new() } else { aliases(m) },
+        zero_arg_fns: if java {
+            m.functions
+                .iter()
+                .filter(|f| f.params.is_empty())
+                .map(|f| f.name.as_str())
+                .collect()
+        } else {
+            BTreeSet::new()
+        },
+        params: &[],
     };
     if m.globals {
         p.line(
@@ -243,9 +264,11 @@ fn render(m: &Module, dialect: Dialect) -> String {
                 if java { "{" } else { "como inicio" }
             ),
         );
+        p.params = &f.params;
         p.block(&f.body, 2);
         p.line(1, if java { "}" } else { "fin;" });
     }
+    p.params = &[];
     p.line(
         1,
         if java {

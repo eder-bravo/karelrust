@@ -276,7 +276,10 @@ impl<'a> Parser<'a> {
                 Kind::Continue
             } else if self.take("return")? {
                 Kind::Return(
-                    if matches!(self.word(), ";" | "fin" | "else" | "termina-ejecucion") {
+                    if self.word() == ";"
+                        || (!self.java
+                            && matches!(self.word(), "fin" | "else" | "termina-ejecucion"))
+                    {
                         None
                     } else {
                         Some(self.term(0, 0)?)

@@ -638,3 +638,122 @@ fn xml_output_large_worlds_version_mask_and_comment_split_text() {
     let b = r#"<resultados><mundos><mundo nombre="w"><linea fila="1" compresionDeCeros="true">(1) 3 12</linea></mundo></mundos><programas><programa nombre="p" resultadoEjecucion="FIN PROGRAMA"><nota>a</nota><nota>b</nota></programa></programas></resultados>"#;
     assert_eq!(xml::parse_output(a).unwrap(), xml::parse_output(b).unwrap());
 }
+
+#[test]
+fn java_return_allows_pascal_terminator_names() {
+    let src = "int rango(inicio, fin) { return fin; } void vacia() { return; } program() { vacia(); iterate(rango(1, 3)) move(); turnoff(); }";
+    let c = java(src);
+    let r = c.run(world(), Budget::default());
+    assert_eq!(r.status, Status::Finished);
+    assert_eq!(r.world.karel_pos().x, 4);
+    assert_eq!(r.counters.moves, 3);
+    exercise(&c, world(), Budget::default());
+
+    // Pascal void returns terminated by fin / sino / termina-ejecucion without ';' keep working.
+    let pas = "iniciar-programa
+        define-nueva-instruccion f como inicio
+            si frente-libre entonces regresa sino avanza;
+            regresa
+        fin;
+        inicia-ejecucion
+            f;
+            regresa
+        termina-ejecucion
+    finalizar-programa";
+    let pc = compile(pas, Dialect::Pascal).unwrap();
+    let pr = pc.run(world(), Budget::default());
+    assert_eq!(pr.status, Status::Finished);
+    assert_eq!(pr.counters.moves, 0);
+    exercise(&pc, world(), Budget::default());
+}
+
+#[test]
+fn pascal_to_java_parenthesizes_zero_arg_functions_without_touching_params_or_globals() {
+    let pas = "usa rekarel.globales;
+    iniciar-programa
+        define-condicion ok como inicio
+            regresa frente-libre;
+        fin;
+        define-calculo paso como inicio
+            regresa 2;
+        fin;
+        define-calculo eco(paso) como inicio
+            regresa paso;
+        fin;
+        define-nueva-instruccion avanzar como inicio
+            avanza;
+        fin;
+        inicia-ejecucion
+            si ok entonces inicio
+                repetir paso veces avanzar;
+                repetir eco(1) veces gira-izquierda;
+                repetir fila-actual veces gira-izquierda;
+            fin;
+            apagate;
+        termina-ejecucion
+    finalizar-programa";
+    let m = parse(pas, Dialect::Pascal).unwrap();
+    let rendered_java = format_source(&m, Dialect::Java).unwrap();
+    assert!(rendered_java.contains("if (ok())"), "{rendered_java}");
+    assert!(
+        rendered_java.contains("iterate (paso())"),
+        "{rendered_java}"
+    );
+    assert!(rendered_java.contains("return paso;"), "{rendered_java}");
+    assert!(!rendered_java.contains("return paso()"), "{rendered_java}");
+    assert!(
+        rendered_java.contains("iterate (currentRow)"),
+        "{rendered_java}"
+    );
+    assert!(!rendered_java.contains("currentRow()"), "{rendered_java}");
+    assert!(rendered_java.contains("avanzar();"), "{rendered_java}");
+    assert!(!rendered_java.contains("avanzar()()"), "{rendered_java}");
+
+    let c_pas = m.compile().unwrap();
+    let c_java = compile(&rendered_java, Dialect::Java).unwrap();
+    let r_pas = c_pas.run(world(), Budget::default());
+    let r_java = c_java.run(world(), Budget::default());
+    assert_eq!(r_pas.status, Status::Finished);
+    assert_eq!(r_pas.world.karel_pos().x, 3);
+    assert_eq!(r_pas.counters.moves, 2);
+    assert_eq!(r_pas.counters.turns, 2);
+    assert_eq!(r_pas.world, r_java.world);
+    assert_eq!(r_pas.status, r_java.status);
+    assert_eq!(r_pas.counters, r_java.counters);
+    assert_eq!(r_pas.max_depth, r_java.max_depth);
+    assert_eq!(r_pas.max_memory, r_java.max_memory);
+    assert_eq!(r_pas.captures, r_java.captures);
+    exercise(&c_java, world(), Budget::default());
+}
+
+#[test]
+fn debugger_replace_world_op_count_and_early_return_rewind() {
+    let src = "int early() {\n iterate(5) {\n  return 42;\n }\n return 0;\n}\nprogram() {\n if (1 == early()) move();\n else turnleft();\n move();\n turnoff();\n}";
+    let c = java(src);
+    assert!(c.op_count() > 0);
+    assert!(c.line(0).is_some());
+    assert_eq!(c.line(c.op_count()), None);
+    exercise(&c, world(), Budget::default());
+
+    let mut d = c.session(world(), Budget::default(), 32);
+    d.breakpoints().insert(10);
+    d.resume();
+    assert_eq!(d.line(), Some(10));
+    assert!(d.step_backward());
+
+    let mut other = world();
+    other.set_karel(Coord::new(2, 2), Direction::East).unwrap();
+    other
+        .set_beepers(Coord::new(2, 2), BeeperCount::Finite(4))
+        .unwrap();
+    d.replace_world(other.clone());
+    assert!(!d.step_backward());
+    assert_eq!(d.report().world, other);
+    assert_eq!(d.report().counters.moves, 0);
+    // Breakpoints survive replace_world.
+    d.resume();
+    assert_eq!(d.line(), Some(10));
+    d.breakpoints().clear();
+    d.resume();
+    assert_eq!(d.report(), &c.run(other, Budget::default()));
+}

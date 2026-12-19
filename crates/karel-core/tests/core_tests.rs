@@ -1006,3 +1006,57 @@ fn wrapped_rotation_budgets_and_stack_restore() {
         }
     }
 }
+
+#[test]
+fn session_nested_turnoff_rewinds_and_replays_cleanly() {
+    let prog = ValidatedProgram::new(Program::new(vec![
+        Stmt::repeat(
+            2,
+            Stmt::sequence(vec![Stmt::sequence(vec![
+                Stmt::pick_beeper(),
+                Stmt::sequence(vec![Stmt::turn_off(), Stmt::mv()]),
+                Stmt::turn_left(),
+            ])]),
+        ),
+        Stmt::mv(),
+    ]))
+    .unwrap();
+    let mut w = corridor(4);
+    w.set_beepers(Coord::new(1, 1), BeeperCount::Finite(2))
+        .unwrap();
+
+    for cap in [2usize, 16] {
+        let limits = Limits {
+            max_history_entries: cap,
+            ..Limits::default()
+        };
+        let mut s = Session::new(prog.clone(), w.clone(), limits);
+        let mut trace = Vec::new();
+        let mut events = Vec::new();
+        while !s.state().is_finished() {
+            trace.push(s.state().clone());
+            events.push(s.step_forward().unwrap());
+        }
+        let final_state = s.state().clone();
+        assert_eq!(
+            final_state.status(),
+            &VmStatus::Finished(StopReason::HaltedNormally)
+        );
+        assert_eq!(final_state.counters().picks, 1);
+        assert_eq!(final_state.counters().moves, 0);
+
+        let rewound = trace.len().min(cap);
+        for prev in trace.iter().rev().take(rewound) {
+            assert_eq!(s.step_backward().unwrap(), prev);
+        }
+        assert!(!s.can_step_backward());
+
+        // Replaying from the rewound point reproduces the exact final state and events.
+        let mut replayed = Vec::new();
+        while !s.state().is_finished() {
+            replayed.push(s.step_forward().unwrap());
+        }
+        assert_eq!(replayed, events[events.len() - rewound..]);
+        assert_eq!(s.state(), &final_state);
+    }
+}
