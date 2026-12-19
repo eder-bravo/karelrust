@@ -196,6 +196,7 @@ impl BeeperCount {
 
 /// Complete deterministic state of a Karel world.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "WorldInput")]
 pub struct World {
     width: u32,
     height: u32,
@@ -205,6 +206,44 @@ pub struct World {
     #[serde(with = "beepers_serde")]
     beepers: BTreeMap<Coord, BeeperCount>,
     walls: BTreeSet<WallEdge>,
+}
+
+#[derive(Deserialize)]
+struct WorldInput {
+    width: u32,
+    height: u32,
+    karel_pos: Coord,
+    karel_dir: Direction,
+    karel_bag: BeeperCount,
+    #[serde(with = "beepers_serde")]
+    beepers: BTreeMap<Coord, BeeperCount>,
+    walls: BTreeSet<WallEdge>,
+}
+
+impl TryFrom<WorldInput> for World {
+    type Error = CoreError;
+    fn try_from(input: WorldInput) -> Result<Self, Self::Error> {
+        let WorldInput {
+            width,
+            height,
+            karel_pos,
+            karel_dir,
+            karel_bag,
+            beepers,
+            walls,
+        } = input;
+        let world = Self {
+            width,
+            height,
+            karel_pos,
+            karel_dir,
+            karel_bag,
+            beepers,
+            walls,
+        };
+        world.validate()?;
+        Ok(world)
+    }
 }
 
 mod beepers_serde {
@@ -335,6 +374,46 @@ impl World {
                 height: self.height,
             })
         }
+    }
+
+    /// Validates all internal invariants of this world against [`WorldBounds::default`].
+    ///
+    /// Deserialization applies these bounds before returning a world.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        self.validate_with_bounds(WorldBounds::default())
+    }
+
+    /// Validates all internal invariants of this world against explicit [`WorldBounds`].
+    pub fn validate_with_bounds(&self, bounds: WorldBounds) -> Result<(), CoreError> {
+        if self.width == 0
+            || self.height == 0
+            || self.width > bounds.max_width
+            || self.height > bounds.max_height
+        {
+            return Err(CoreError::InvalidWorldDimensions {
+                width: self.width,
+                height: self.height,
+                max_width: bounds.max_width,
+                max_height: bounds.max_height,
+            });
+        }
+        self.ensure_valid_coord(self.karel_pos)?;
+        for &coord in self.beepers.keys() {
+            self.ensure_valid_coord(coord)?;
+        }
+        for &edge in &self.walls {
+            let dir = match edge.side {
+                WallSide::North => Direction::North,
+                WallSide::East => Direction::East,
+            };
+            if WallEdge::canonical(self.width, self.height, edge.coord, dir) != Some(edge) {
+                return Err(CoreError::InvalidWall {
+                    from: edge.coord,
+                    direction: dir,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Returns the adjacent coordinate in `dir`, or `None` if blocked by the outer border.

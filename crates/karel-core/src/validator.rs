@@ -31,10 +31,10 @@ pub struct ValidatorConfig {
 impl Default for ValidatorConfig {
     fn default() -> Self {
         Self {
-            max_nesting_depth: 32,
+            max_nesting_depth: 16,
             max_condition_depth: 16,
             max_nodes: 4_096,
-            max_repeat_count: 10_000,
+            max_repeat_count: 1_000,
             allow_zero_repeat: true,
         }
     }

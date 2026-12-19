@@ -30,7 +30,7 @@ pub enum WorldEdit {
     ReplaceWorld(World),
 }
 
-/// Interactive Karel execution session backed by [`transition_one`].
+/// Interactive Karel execution session backed by `transition_one`.
 #[derive(Debug, Clone)]
 pub struct Session {
     program: ValidatedProgram,
@@ -164,6 +164,7 @@ impl Session {
                 candidate.set_bag(bag);
             }
             WorldEdit::ReplaceWorld(new_world) => {
+                new_world.validate()?;
                 candidate = new_world;
             }
         }

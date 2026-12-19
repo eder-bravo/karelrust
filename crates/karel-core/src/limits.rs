@@ -48,16 +48,23 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
+        Self::classroom_v1()
+    }
+}
+
+impl Limits {
+    /// Shared classroom execution budget (aula-v0.1).
+    pub const fn classroom_v1() -> Self {
         Self {
             max_internal_ops: 10_000,
-            max_language_instructions: 5_000,
-            max_pedagogical_steps: 2_000,
-            max_moves: 1_000,
-            max_turns: 1_000,
+            max_language_instructions: 2_000,
+            max_pedagogical_steps: 500,
+            max_moves: 500,
+            max_turns: 500,
             max_picks: 1_000,
             max_puts: 1_000,
             max_stack_depth: 128,
-            max_history_entries: 256,
+            max_history_entries: 1_000,
         }
     }
 }

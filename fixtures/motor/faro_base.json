@@ -1,0 +1,235 @@
+{
+  "schema_version": "0.1.0",
+  "profile": "aula-v0.1",
+  "fixture_id": "faro_base",
+  "description": "Oráculos de aceptación para Ruta del faro (Plan-Karel-Rust.md sección 2 y demo/movil.html). Las coordenadas están en sistema canónico Karel base 1 con origen inferior izquierdo (1,1).",
+  "world": {
+    "width": 4,
+    "height": 3,
+    "start": {
+      "x": 1,
+      "y": 1,
+      "direction": "East",
+      "bag": 0
+    },
+    "internal_walls": [],
+    "beepers_on_path": [
+      { "index": 0, "x": 1, "y": 1, "count": 0 },
+      { "index": 1, "x": 2, "y": 1, "count": 1 },
+      { "index": 2, "x": 3, "y": 1, "count": 0 },
+      { "index": 3, "x": 4, "y": 1, "count": 2 },
+      { "index": 4, "x": 4, "y": 2, "count": 0 },
+      { "index": 5, "x": 4, "y": 3, "count": 1 },
+      { "index": 6, "x": 3, "y": 3, "count": 0 },
+      { "index": 7, "x": 2, "y": 3, "count": 0 },
+      { "index": 8, "x": 1, "y": 3, "count": 1 }
+    ],
+    "unvisited_cells": [
+      { "x": 1, "y": 2, "count": 0 },
+      { "x": 2, "y": 2, "count": 0 },
+      { "x": 3, "y": 2, "count": 0 }
+    ],
+    "total_initial_beepers": 5
+  },
+  "expected_path": [
+    { "index": 0, "x": 1, "y": 1, "svg": [0, 2], "heading_after": "East", "base_beepers": 0 },
+    { "index": 1, "x": 2, "y": 1, "svg": [1, 2], "heading_after": "East", "base_beepers": 1 },
+    { "index": 2, "x": 3, "y": 1, "svg": [2, 2], "heading_after": "East", "base_beepers": 0 },
+    { "index": 3, "x": 4, "y": 1, "svg": [3, 2], "heading_after": "North", "base_beepers": 2 },
+    { "index": 4, "x": 4, "y": 2, "svg": [3, 1], "heading_after": "North", "base_beepers": 0 },
+    { "index": 5, "x": 4, "y": 3, "svg": [3, 0], "heading_after": "West", "base_beepers": 1 },
+    { "index": 6, "x": 3, "y": 3, "svg": [2, 0], "heading_after": "West", "base_beepers": 0 },
+    { "index": 7, "x": 2, "y": 3, "svg": [1, 0], "heading_after": "West", "base_beepers": 0 },
+    { "index": 8, "x": 1, "y": 3, "svg": [0, 0], "heading_after": "West", "base_beepers": 1, "is_lighthouse": true }
+  ],
+  "route_sequence_spec": {
+    "description": "Secuencia de navegación en Karel para recorrer las 9 casillas sin depender de un arreglo de posiciones.",
+    "segments": [
+      { "action": "check_cell", "cell": { "x": 1, "y": 1 } },
+      { "action": "repeat_move_and_check", "count": 3, "direction": "East" },
+      { "action": "turn_left", "new_direction": "North" },
+      { "action": "repeat_move_and_check", "count": 2, "direction": "North" },
+      { "action": "turn_left", "new_direction": "West" },
+      { "action": "repeat_move_and_check", "count": 3, "direction": "West", "skip_last_check_in": ["clear_all_except_last"] },
+      { "action": "turn_off" }
+    ],
+    "total_moves": 8,
+    "total_turns": 2,
+    "expected_final_position": { "x": 1, "y": 3 },
+    "expected_final_direction": "West"
+  },
+  "goal_criteria": {
+    "stop_reason": "HaltedNormally",
+    "final_position": { "x": 1, "y": 3 },
+    "final_direction": "West",
+    "remaining_beepers_on_world": 0,
+    "bag_equals_initial_total": true
+  },
+  "exhaustive_domain": {
+    "cell_values": [0, 1, 2],
+    "path_length": 9,
+    "total_maps": 19683,
+    "formula": "3^9"
+  },
+  "test_programs": [
+    {
+      "id": "if_pick_one",
+      "label": "Si hay ficha, recoger una",
+      "prototype_rule_index": 0,
+      "include_last_cell": true,
+      "cell_rule_pseudo": "if next_to_beeper { pick_beeper }",
+      "base_expected": {
+        "stop_reason": "HaltedNormally",
+        "goal_met": false,
+        "final_position": { "x": 1, "y": 3 },
+        "final_direction": "West",
+        "bag": 4,
+        "remaining_beepers": 1,
+        "remaining_by_cell": [
+          { "index": 3, "x": 4, "y": 1, "count": 1 }
+        ],
+        "defect": {
+          "exists": true,
+          "cell": { "x": 4, "y": 1 },
+          "visit_number": 4,
+          "path_index": 3,
+          "reason": "Queda 1 ficha en (4,1), cuarta casilla visitada, porque la regla solo recoge una ficha cuando había dos."
+        }
+      },
+      "exhaustive_expected": {
+        "passing_maps": 512,
+        "total_maps": 19683,
+        "passing_formula": "2^9",
+        "passing_condition": "Ninguna de las 9 casillas tiene 2 fichas (todas en {0, 1})."
+      }
+    },
+    {
+      "id": "while_pick_all",
+      "label": "Mientras haya fichas, recoger una",
+      "prototype_rule_index": 1,
+      "include_last_cell": true,
+      "cell_rule_pseudo": "while next_to_beeper { pick_beeper }",
+      "base_expected": {
+        "stop_reason": "HaltedNormally",
+        "goal_met": true,
+        "final_position": { "x": 1, "y": 3 },
+        "final_direction": "West",
+        "bag": 5,
+        "remaining_beepers": 0,
+        "remaining_by_cell": [],
+        "defect": null
+      },
+      "exhaustive_expected": {
+        "passing_maps": 19683,
+        "total_maps": 19683,
+        "passing_formula": "3^9",
+        "passing_condition": "Todos los mapas del dominio {0, 1, 2}^9 pasan."
+      }
+    },
+    {
+      "id": "clear_all_except_last",
+      "label": "Vaciar cada casilla salvo la última",
+      "prototype_rule_index": 1,
+      "include_last_cell": false,
+      "cell_rule_pseudo": "while next_to_beeper { pick_beeper } (omitida en (1,3))",
+      "base_expected": {
+        "stop_reason": "HaltedNormally",
+        "goal_met": false,
+        "final_position": { "x": 1, "y": 3 },
+        "final_direction": "West",
+        "bag": 4,
+        "remaining_beepers": 1,
+        "remaining_by_cell": [
+          { "index": 8, "x": 1, "y": 3, "count": 1 }
+        ],
+        "defect": {
+          "exists": true,
+          "cell": { "x": 1, "y": 3 },
+          "visit_number": 9,
+          "path_index": 8,
+          "reason": "Queda 1 ficha en el faro (1,3), novena casilla visitada, porque el programa se apaga sin revisar la última casilla."
+        }
+      },
+      "exhaustive_expected": {
+        "passing_maps": 6561,
+        "total_maps": 19683,
+        "passing_formula": "3^8",
+        "passing_condition": "La última casilla (1,3) está vacía (0 fichas)."
+      }
+    }
+  ],
+  "prototype_reference_maps": [
+    {
+      "id": "base",
+      "label": "Mapa base",
+      "beepers": [0, 1, 0, 2, 0, 1, 0, 0, 1],
+      "total": 5,
+      "outcomes": {
+        "if_pick_one": { "goal_met": false, "bag": 4, "left": 1 },
+        "while_pick_all": { "goal_met": true, "bag": 5, "left": 0 },
+        "clear_all_except_last": { "goal_met": false, "bag": 4, "left": 1 }
+      }
+    },
+    {
+      "id": "tres_separadas",
+      "label": "Tres fichas separadas",
+      "beepers": [0, 1, 0, 0, 1, 0, 1, 0, 0],
+      "total": 3,
+      "outcomes": {
+        "if_pick_one": { "goal_met": true, "bag": 3, "left": 0 },
+        "while_pick_all": { "goal_met": true, "bag": 3, "left": 0 },
+        "clear_all_except_last": { "goal_met": true, "bag": 3, "left": 0 }
+      }
+    },
+    {
+      "id": "dos_en_misma",
+      "label": "Dos en la misma casilla",
+      "beepers": [0, 0, 0, 2, 0, 0, 0, 0, 0],
+      "total": 2,
+      "minimal_counterexample_for": ["if_pick_one"],
+      "outcomes": {
+        "if_pick_one": { "goal_met": false, "bag": 1, "left": 1 },
+        "while_pick_all": { "goal_met": true, "bag": 2, "left": 0 },
+        "clear_all_except_last": { "goal_met": true, "bag": 2, "left": 0 }
+      }
+    },
+    {
+      "id": "solo_en_faro",
+      "label": "Solo una en el faro",
+      "beepers": [0, 0, 0, 0, 0, 0, 0, 0, 1],
+      "total": 1,
+      "minimal_counterexample_for": ["clear_all_except_last"],
+      "outcomes": {
+        "if_pick_one": { "goal_met": true, "bag": 1, "left": 0 },
+        "while_pick_all": { "goal_met": true, "bag": 1, "left": 0 },
+        "clear_all_except_last": { "goal_met": false, "bag": 0, "left": 1 }
+      }
+    },
+    {
+      "id": "camino_vacio",
+      "label": "Camino vacío",
+      "beepers": [0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "total": 0,
+      "outcomes": {
+        "if_pick_one": { "goal_met": true, "bag": 0, "left": 0 },
+        "while_pick_all": { "goal_met": true, "bag": 0, "left": 0 },
+        "clear_all_except_last": { "goal_met": true, "bag": 0, "left": 0 }
+      }
+    }
+  ],
+  "prototype_extra_program": {
+    "id": "unconditional_pick",
+    "label": "Recoge una aunque no haya fichas",
+    "prototype_rule_index": 2,
+    "cell_rule_pseudo": "pick_beeper",
+    "note": "Presente en demo/movil.html para demostrar un error por casilla vacía. No es uno de los 3 programas de aceptación de la sección 2 de Plan-Karel-Rust.md.",
+    "base_expected": {
+      "stop_reason": "RuntimeError",
+      "error_kind": "EmptyCell",
+      "error_position": { "x": 1, "y": 1 },
+      "bag": 0,
+      "remaining_beepers": 5,
+      "world_unmodified": true
+    }
+  }
+}

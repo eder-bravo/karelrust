@@ -1,0 +1,168 @@
+{
+  "schema_version": "0.1.0",
+  "profile": "aula-v0.1",
+  "rubric_set_id": "modalidades_v0.1",
+  "description": "Plantillas de rúbrica para evaluar evidencia de aprendizaje del estudiante en las 4 modalidades núcleo de Plan-Karel-Rust.md sección 4. Separadas deliberadamente de fixtures/motor/.",
+  "privacy": {
+    "store_personal_responses_by_default": false,
+    "offline_only": true,
+    "note": "No guardar respuestas personales ni telemetría por defecto. Cualquier exportación de investigación requiere capa opcional explícitamente activada y autorizada."
+  },
+  "modalities": [
+    {
+      "id": "predice",
+      "name": "Predice",
+      "observable_action": "Anticipar cuántas fichas recogerá",
+      "functional_criterion": "Fijar la respuesta antes de mostrar el resultado",
+      "lock_answer_before_run": true,
+      "allowed_inputs": {
+        "type": "integer_choice",
+        "min": 0,
+        "max": 5,
+        "prompt": "¿Cuántas fichas recogerá Karel en el recorrido completo, incluyendo el faro?"
+      },
+      "evidence_fields": [
+        { "key": "predicted_bag", "type": "integer", "required": true },
+        { "key": "actual_bag", "type": "integer", "required": true },
+        { "key": "reviewed_defect_step", "type": "boolean", "required": false }
+      ],
+      "levels": [
+        {
+          "level": 0,
+          "label": "Sin evidencia",
+          "descriptor": "No fija una predicción antes de ejecutar o abandona sin responder."
+        },
+        {
+          "level": 1,
+          "label": "En desarrollo",
+          "descriptor": "Fija una predicción antes de ver el resultado, pero confunde el total del mapa con lo que ejecuta la regla (p. ej. responde 5 en lugar de 4 sin identificar la casilla con doble ficha)."
+        },
+        {
+          "level": 2,
+          "label": "Logrado",
+          "descriptor": "Predice correctamente (4 en el mapa base con la regla `if`) y ubica por qué queda 1 ficha en la casilla (4,1)."
+        }
+      ]
+    },
+    {
+      "id": "construye",
+      "name": "Construye",
+      "observable_action": "Combinar condición y acción",
+      "functional_criterion": "Probar la misma regla sin editar en mapas nuevos",
+      "must_reuse_rule_without_edit": true,
+      "default_test_suite_ref": "fixtures/motor/faro_base.json#prototype_reference_maps",
+      "allowed_inputs": {
+        "condition_options": ["if_next_to_beeper", "while_next_to_beeper", "none"],
+        "action_options": ["pick_beeper"],
+        "include_last_cell_toggle": true
+      },
+      "evidence_fields": [
+        { "key": "selected_rule", "type": "string", "required": true },
+        { "key": "include_last_cell", "type": "boolean", "required": true },
+        { "key": "maps_passed", "type": "integer", "required": true },
+        { "key": "maps_total", "type": "integer", "required": true }
+      ],
+      "levels": [
+        {
+          "level": 0,
+          "label": "Sin evidencia",
+          "descriptor": "No completa una regla ejecutable."
+        },
+        {
+          "level": 1,
+          "label": "En desarrollo",
+          "descriptor": "La regla pasa algunos mapas pero falla en casillas con múltiples fichas, en la casilla final (faro) o lanza error en casilla vacía."
+        },
+        {
+          "level": 2,
+          "label": "Logrado",
+          "descriptor": "La misma regla sin editar (`while next_to_beeper { pick_beeper }`, incluyendo el faro) supera los 5 mapas de prueba y justifica qué ocurre si hubiera 3 o más fichas."
+        }
+      ]
+    },
+    {
+      "id": "audita",
+      "name": "Audita",
+      "observable_action": "Aprobar, rechazar o pedir más evidencia",
+      "functional_criterion": "Usar propuestas válidas y defectuosas, con informe preparado, justificación y confianza",
+      "requires_both_valid_and_defective_proposals": true,
+      "allowed_inputs": {
+        "decisions": ["Apruebo", "Rechazo", "Faltan pruebas"],
+        "confidence_ratings": ["Baja", "Media", "Alta"],
+        "min_tests_before_decision": 1,
+        "justification_max_chars": 400
+      },
+      "evidence_fields": [
+        { "key": "proposal_is_valid", "type": "boolean", "required": true },
+        { "key": "tests_executed", "type": "array", "required": true },
+        { "key": "decision", "type": "string", "required": true },
+        { "key": "confidence", "type": "string", "required": true },
+        { "key": "justification", "type": "string", "required": true }
+      ],
+      "levels": [
+        {
+          "level": 0,
+          "label": "Sin evidencia",
+          "descriptor": "Emite un veredicto sin ejecutar pruebas o sin justificación."
+        },
+        {
+          "level": 1,
+          "label": "En desarrollo",
+          "descriptor": "Ejecuta pruebas y justifica, pero confía en un caso no discriminante (p. ej. solo fichas separadas) o desalinea su decisión/confianza con la evidencia."
+        },
+        {
+          "level": 2,
+          "label": "Logrado",
+          "descriptor": "Distingue propuestas válidas de defectuosas, selecciona o diseña pruebas que discriminan el fallo (p. ej. 2 fichas en una casilla o ficha en el faro) y calibra su confianza con una explicación verificable."
+        }
+      ]
+    },
+    {
+      "id": "refuta",
+      "name": "Refuta",
+      "observable_action": "Crear una entrada que contradiga la propuesta",
+      "functional_criterion": "Verificar que la entrada cumple las restricciones y reproducir el fallo",
+      "domain_constraints": {
+        "path_length": 9,
+        "allowed_beepers_per_cell": [0, 1, 2],
+        "require_non_empty_map": true,
+        "minimal_counterexample_total_beepers": {
+          "if_pick_one": 2,
+          "clear_all_except_last": 1
+        }
+      },
+      "evidence_fields": [
+        { "key": "map_valid_within_constraints", "type": "boolean", "required": true },
+        { "key": "reproduces_failure", "type": "boolean", "required": true },
+        { "key": "total_beepers_used", "type": "integer", "required": true },
+        { "key": "is_minimal_counterexample", "type": "boolean", "required": true }
+      ],
+      "levels": [
+        {
+          "level": 0,
+          "label": "Sin evidencia",
+          "descriptor": "No construye una entrada válida o no ejecuta la comprobación."
+        },
+        {
+          "level": 1,
+          "label": "En desarrollo",
+          "descriptor": "Construye una entrada válida que sí reproduce el fallo, pero contiene fichas innecesarias (no es el contraejemplo mínimo)."
+        },
+        {
+          "level": 2,
+          "label": "Logrado",
+          "descriptor": "Construye un contraejemplo válido y mínimo (2 fichas en una misma casilla para `if_pick_one`, o 1 ficha en el faro para `clear_all_except_last`), reproduce el fallo y explica por qué con menos fichas no falla."
+        }
+      ]
+    }
+  ],
+  "common_exit_rubric": {
+    "description": "Rúbrica común de salida sin pistas referida en Plan-Karel-Rust.md sección 4.",
+    "dimensions": [
+      { "id": "prediccion", "label": "Predicción", "criteria": "Anticipa el comportamiento observable antes de ejecutar." },
+      { "id": "seleccion_pruebas", "label": "Selección de pruebas", "criteria": "Elige casos borde o discriminantes (cero, una, múltiples, posición inicial/final)." },
+      { "id": "juicio", "label": "Juicio", "criteria": "Decide correctamente entre aprobar, rechazar o pedir más evidencia según las pruebas." },
+      { "id": "explicacion", "label": "Explicación", "criteria": "Justifica con precisión causal qué instrucción, condición o casilla origina el resultado." }
+    ]
+  }
+}

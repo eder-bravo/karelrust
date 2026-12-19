@@ -1,7 +1,7 @@
 //! Iterative explicit-heap-stack virtual machine with a single transition function.
 //!
 //! Both [`run_fast`] and [`crate::session::Session::step_forward`] call the exact
-//! same [`transition_one`] function, guaranteeing identical final worlds, counters,
+//! same `transition_one` function, guaranteeing identical final worlds, counters,
 //! and stop reasons.
 
 use serde::{Deserialize, Serialize};
@@ -229,7 +229,7 @@ fn push_frame(
 ///
 /// This is the **single transition function** powering both [`run_fast`] and
 /// [`crate::session::Session::step_forward`].
-pub fn transition_one(
+pub(crate) fn transition_one(
     program: &ValidatedProgram,
     state: &mut VmState,
     limits: &Limits,
@@ -668,11 +668,23 @@ fn exec_stmt(
 
 /// Runs `program` from `initial_world` to completion without retaining step history.
 ///
-/// Powered by the exact same [`transition_one`] function used by interactive sessions.
+/// Powered by the exact same `transition_one` function used by interactive sessions.
 pub fn run_fast(program: &ValidatedProgram, initial_world: World, limits: &Limits) -> RunResult {
+    run_observed(program, initial_world, limits, |_| {})
+}
+
+/// Observe visible events without exposing mutable VM frames to a different program.
+pub fn run_observed(
+    program: &ValidatedProgram,
+    initial_world: World,
+    limits: &Limits,
+    mut observe: impl FnMut(&StepEvent),
+) -> RunResult {
     let mut state = VmState::new(program, initial_world);
     while !state.is_finished() {
-        let _ = transition_one(program, &mut state, limits);
+        if let Some(event) = transition_one(program, &mut state, limits) {
+            observe(&event);
+        }
     }
     let stop_reason = match state.status {
         VmStatus::Finished(reason) => reason,

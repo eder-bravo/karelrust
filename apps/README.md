@@ -1,0 +1,44 @@
+# Ruta del faro en dispositivos locales
+
+La versión de prueba incluye Predice y Refuta. Empieza en 7 × 7. En el menú de tres puntos puedes cambiar al tablero clásico de 4 × 3 o restaurar la distribución inicial. Toca el nombre del modo para cambiarlo y la regla bajo el tablero para elegir entre tres programas.
+
+En Predice, fija una cantidad y pulsa **Comprobar**. En Refuta, toca cada casilla de la ruta para alternar entre cero, una y dos fichas. Prueba el mapa, pausa y revisa pasos hacia atrás o hacia adelante. Los mapas y las respuestas permanecen en memoria.
+
+## Compilación de prueba en un Mac con Apple Silicon
+
+Los scripts se ejecutan desde la raíz y generan los archivos en `target/preview/`. Son compilaciones locales con firma de desarrollo. Los scripts convierten los SVG de [design/brand](../design/brand) a PNG e iconos de aplicación con `rsvg-convert`. Si falta, instala `librsvg` con `brew install librsvg`.
+
+```bash
+rustup target add aarch64-apple-ios-sim aarch64-linux-android
+scripts/apple-preview.sh mac
+open target/preview/mac/Karel.app
+scripts/apple-preview.sh ios
+scripts/android-preview.sh
+```
+
+La vista de escritorio comparte SwiftUI con la de iOS. Se necesita Xcode con los SDK de macOS e iOS. Para Android, el script utiliza JDK 17, plataforma 36, Build Tools 36.1.0, NDK 29.0.14206865 y el compilador Kotlin 2.2.20 incluido en Gradle 9.2.0. Se puede indicar el directorio de bibliotecas del compilador con `KOTLIN_COMPILER_LIB`. La primera compilación descarga JNA 5.17.0 de Maven Central y comprueba su huella. La aplicación funciona sin conexión.
+
+## Abrir en los simuladores
+
+Con un único iPhone arrancado, instala la app de prueba. La copia temporal permite que el simulador acceda al paquete desde un disco local.
+
+```bash
+preview_dir=$(mktemp -d)
+ditto target/preview/ios/Karel.app "$preview_dir/Karel.app"
+xcrun simctl install booted "$preview_dir/Karel.app"
+xcrun simctl launch booted com.ederbravo.karel.preview
+```
+
+El binario del simulador funciona en Apple Silicon. Para compilar en un iPhone físico se necesita otro destino y una firma de dispositivo. En el Mac de prueba se usó el ejecutable instalado de CoreSimulator en `/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/bin/simctl` porque el lanzador de Xcode esperaba completar la configuración inicial.
+
+Con un emulador de Android ARM64 abierto, instala la APK y abre la actividad.
+
+```bash
+adb="$HOME/Library/Android/sdk/platform-tools/adb"
+"$adb" -e install -r target/preview/Karel.apk
+"$adb" -e shell am start -n com.ederbravo.karel.preview/.KarelActivity
+```
+
+## Comprobación manual
+
+En el tablero de 7 × 7, la primera regla recoge siete fichas y deja una en (3,3). La segunda recoge las ocho. La tercera puede pasar en el mapa inicial porque la meta está vacía. Coloca una ficha en la meta para comprobar si la visita. En el clásico, la primera regla deja una ficha en (4,1).

@@ -1,7 +1,268 @@
-//! Command-line runner stub for Karel (`karel-cli`).
+//! Command-line runner for Karel (`karel-cli`).
+//!
+//! Subcommands:
+//! - `karel-cli demo faro` — deterministic report of `Ruta del faro` base map,
+//!   real Karel trajectory, defect locations, and exhaustive pass counts.
+//! - `karel-cli verify faro [--json]` — exhaustive `3^9 = 19,683`-map check
+//!   verifying every map's outcome and exact first defect cell.
+//! - `karel-cli demo corredor` — runs all 8 acceptance oracle cases from
+//!   `docs/04-motor.md`.
 
 #![forbid(unsafe_code)]
 
-fn main() {
-    println!("karel-cli stub");
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use karel_core::{Limits, StopReason};
+use karel_lessons::{
+    FARO_BASE_BEEPERS, FARO_GOAL_DIR, FARO_GOAL_POS, FARO_HEIGHT, FARO_START_DIR, FARO_START_POS,
+    FARO_WIDTH, MissionOutcome, run_corredor_acceptance_suite, run_faro_extra_unconditional_pick,
+    verify_faro_exhaustive,
+};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "karel-cli",
+    about = "Deterministic console runner and verifier for Karel lessons"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Run deterministic lesson demos.
+    Demo {
+        #[command(subcommand)]
+        mission: DemoMission,
+    },
+    /// Exhaustively verify mission properties against independent oracles.
+    Verify {
+        #[command(subcommand)]
+        mission: VerifyMission,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DemoMission {
+    /// Run Ruta del faro base map and report trajectory, defects, and pass counts.
+    Faro,
+    /// Run all 8 El corredor acceptance oracle cases.
+    Corredor,
+}
+
+#[derive(Debug, Subcommand)]
+enum VerifyMission {
+    /// Exhaustively verify all 3^9 = 19,683 Ruta del faro maps.
+    Faro {
+        /// Output machine-readable JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn format_outcome(outcome: &MissionOutcome) -> String {
+    match outcome {
+        MissionOutcome::GoalMet => "GoalMet".to_owned(),
+        MissionOutcome::UnmetGoal { reasons } => format!("UnmetGoal({} mismatch)", reasons.len()),
+        MissionOutcome::RuntimeError(err) => {
+            format!("RuntimeError({:?} at {})", err.kind, err.position)
+        }
+        MissionOutcome::BudgetExceeded(err) => {
+            format!("BudgetExceeded({:?} {}/{})", err.kind, err.used, err.limit)
+        }
+    }
+}
+
+fn cmd_demo_faro() -> ExitCode {
+    let limits = Limits::default();
+    let summary = match verify_faro_exhaustive(&limits) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let base_total: u32 = FARO_BASE_BEEPERS.iter().sum();
+    println!("=== Ruta del faro (demo reproducible) ===");
+    println!(
+        "Mundo: {FARO_WIDTH}x{FARO_HEIGHT} | inicio: {FARO_START_POS} {FARO_START_DIR:?} | faro: {FARO_GOAL_POS} {FARO_GOAL_DIR:?} | mochila: 0 | paredes internas: 0"
+    );
+    println!("Fichas base en recorrido: {FARO_BASE_BEEPERS:?} (total: {base_total})");
+
+    // Trajectory comes from real Karel execution (`while_pick_all`).
+    if let Some(ref_prog) = summary
+        .programs
+        .iter()
+        .find(|p| p.base_report.evaluation.is_goal_met())
+        .or_else(|| summary.programs.first())
+    {
+        println!("\nTrayectoria generada por instrucciones reales de Karel:");
+        for v in &ref_prog.base_report.trajectory {
+            println!(
+                "  #{}: {} | orientacion_salida={:?} | fichas_inicio={} | restantes={}",
+                v.visit_number, v.coord, v.heading_after, v.initial_beepers, v.remaining_beepers
+            );
+        }
+    }
+
+    println!("\nResultados de los 3 programas canónicos (mapa base + barrido exhaustivo 3^9):");
+    for prog in &summary.programs {
+        let r = &prog.base_report;
+        let bag = r.evaluation.final_bag.as_finite().unwrap_or(0);
+        let rem = r.evaluation.remaining_ground_beepers.unwrap_or(0);
+        let defect_str = match &r.first_defect {
+            Some(d) => format!(
+                "casilla {} (visita #{}, quedan {})",
+                d.cell, d.visit_number, d.remaining
+            ),
+            None => "Ninguno".to_owned(),
+        };
+        println!(
+            "- {} [{}]\n    estado={:?} | resultado={} | pose_final={} {:?}\n    mochila={bag} | suelo_restante={rem} | defecto={defect_str}\n    mapas_que_pasan={}/{} (esperado: {}, discrepancias={})",
+            prog.label,
+            prog.program_id,
+            r.evaluation.stop_reason,
+            format_outcome(&r.evaluation.outcome),
+            r.evaluation.final_position,
+            r.evaluation.final_direction,
+            prog.passing_maps,
+            prog.total_maps,
+            prog.expected_passing_maps,
+            prog.mismatch_count
+        );
+    }
+
+    match run_faro_extra_unconditional_pick(FARO_BASE_BEEPERS, &limits) {
+        Ok(extra) => {
+            let bag = extra.evaluation.final_bag.as_finite().unwrap_or(0);
+            let rem = extra.evaluation.remaining_ground_beepers.unwrap_or(0);
+            println!(
+                "\nPrograma extra del prototipo (demo/movil.html r=2):\n- {} [{}]\n    estado={:?} | mochila={bag} | suelo_restante={rem}",
+                extra.label, extra.program_id, extra.evaluation.stop_reason
+            );
+            if !matches!(extra.evaluation.stop_reason, StopReason::RuntimeError(_)) {
+                eprintln!("Expected RuntimeError for unconditional_pick extra demo");
+                return ExitCode::FAILURE;
+            }
+        }
+        Err(err) => {
+            eprintln!("Error running unconditional_pick: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    if summary.all_passed() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn cmd_verify_faro(json: bool) -> ExitCode {
+    let limits = Limits::default();
+    let summary = match verify_faro_exhaustive(&limits) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if json {
+        match serde_json::to_string_pretty(&summary) {
+            Ok(out) => println!("{out}"),
+            Err(err) => {
+                eprintln!("JSON serialization error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        println!(
+            "=== Verificación exhaustiva: Ruta del faro ({} mapas por programa) ===",
+            summary.total_maps_per_program
+        );
+        for prog in &summary.programs {
+            let status = if prog.passed() { "PASS" } else { "FAIL" };
+            let defect_str = match &prog.base_report.first_defect {
+                Some(d) => format!("{} (visita #{})", d.cell, d.visit_number),
+                None => "Ninguno".to_owned(),
+            };
+            println!(
+                "[{status}] {:<22} | pasan={:>5}/{:<5} (esperado {:>5}) | discrepancias={} | defecto_base={defect_str}",
+                prog.program_id.id(),
+                prog.passing_maps,
+                prog.total_maps,
+                prog.expected_passing_maps,
+                prog.mismatch_count
+            );
+            for m in &prog.sample_mismatches {
+                println!(
+                    "       mismatch mapa #{} {:?}: {}",
+                    m.map_index, m.beepers, m.reason
+                );
+            }
+        }
+        println!(
+            "Resultado global: {}",
+            if summary.all_passed() { "PASS" } else { "FAIL" }
+        );
+    }
+
+    if summary.all_passed() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn cmd_demo_corredor() -> ExitCode {
+    let results = match run_corredor_acceptance_suite() {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!("=== El corredor (8 oráculos de aceptación · docs/04-motor.md) ===");
+    let mut all_ok = true;
+    for case in &results {
+        let tag = if case.passed { "PASS" } else { "FAIL" };
+        all_ok &= case.passed;
+        println!(
+            "[{tag}] #{}: {} ({}) — {}",
+            case.oracle_index, case.title, case.id, case.summary
+        );
+        for sub in &case.subcases {
+            println!("       - {sub}");
+        }
+    }
+    println!(
+        "Resultado global: {}/{} {}",
+        results.iter().filter(|r| r.passed).count(),
+        results.len(),
+        if all_ok { "PASS" } else { "FAIL" }
+    );
+
+    if all_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Demo { mission } => match mission {
+            DemoMission::Faro => cmd_demo_faro(),
+            DemoMission::Corredor => cmd_demo_corredor(),
+        },
+        Commands::Verify { mission } => match mission {
+            VerifyMission::Faro { json } => cmd_verify_faro(json),
+        },
+    }
 }

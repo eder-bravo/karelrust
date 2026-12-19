@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Mochila">
+  <g stroke="#4932AA" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path fill="none" d="M37 24V18C37 3 63 3 63 18V24"/>
+    <path fill="#C2B4FF" d="M15 48Q15 19 46 19H54Q85 19 85 48V75Q85 91 70 91H30Q15 91 15 75Z"/>
+    <rect x="28" y="54" width="44" height="24" rx="7" fill="#F8F6FF"/>
+    <path d="M41 36H59"/>
+  </g>
+  <path fill="#FFCF43" d="M54 57H65V71L59.5 68 54 71Z"/>
+</svg>

@@ -768,4 +768,48 @@ fn deep_ast_rejected_iteratively_and_json_roundtrip_works() {
     let json = serde_json::to_string(&world).unwrap();
     let decoded: World = serde_json::from_str(&json).unwrap();
     assert_eq!(world, decoded);
+    assert!(decoded.validate().is_ok());
+}
+
+#[test]
+fn reject_invalid_world_before_execution() {
+    for input in [
+        r#"{"width":0,"height":1,"karel_pos":{"x":1,"y":1},"karel_dir":"East","karel_bag":{"Finite":0},"beepers":[],"walls":[]}"#,
+        r#"{"width":3,"height":1,"karel_pos":{"x":4,"y":1},"karel_dir":"East","karel_bag":{"Finite":0},"beepers":[],"walls":[]}"#,
+        r#"{"width":3,"height":1,"karel_pos":{"x":1,"y":1},"karel_dir":"East","karel_bag":{"Finite":0},"beepers":[{"coord":{"x":3,"y":2},"count":{"Finite":1}}],"walls":[]}"#,
+        r#"{"width":3,"height":1,"karel_pos":{"x":1,"y":1},"karel_dir":"East","karel_bag":{"Finite":0},"beepers":[],"walls":[{"coord":{"x":3,"y":1},"side":"East"}]}"#,
+    ] {
+        assert!(serde_json::from_str::<World>(input).is_err());
+    }
+}
+
+#[test]
+fn replace_world_rejects_oversized_world_without_clearing_history() {
+    let prog = ValidatedProgram::new(Program::new(vec![Stmt::mv(), Stmt::mv()])).unwrap();
+    let mut session = Session::new(prog, corridor(3), Limits::default());
+    let _ = session.step_forward().unwrap();
+    let rev_before = session.world_revision();
+    let hist_before = session.history_len();
+    let state_before = session.state().clone();
+
+    let oversized = World::new_with_bounds(
+        101,
+        1,
+        Coord::new(1, 1),
+        Direction::East,
+        BeeperCount::Finite(0),
+        karel_core::WorldBounds {
+            max_width: 101,
+            max_height: 1,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        session.edit_world(WorldEdit::ReplaceWorld(oversized)),
+        Err(CoreError::InvalidWorldDimensions { .. })
+    ));
+    // Session state, revision, and history remain untouched after every rejected edit.
+    assert_eq!(session.world_revision(), rev_before);
+    assert_eq!(session.history_len(), hist_before);
+    assert_eq!(session.state(), &state_before);
 }

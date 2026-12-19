@@ -35,5 +35,5 @@ pub use error::{
 pub use limits::{Counters, Limits, WorldBounds};
 pub use session::{Session, WorldEdit};
 pub use validator::{ProgramStats, ValidatedProgram, ValidatorConfig, validate_program};
-pub use vm::{ActionKind, RunResult, StepEvent, VmState, VmStatus, run_fast, transition_one};
+pub use vm::{ActionKind, RunResult, StepEvent, VmState, VmStatus, run_fast, run_observed};
 pub use world::{BeeperCount, Coord, Direction, WallEdge, WallSide, World};
