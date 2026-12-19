@@ -66,6 +66,8 @@ Mediciones en Apple M4 Pro (macOS arm64, Rust `release`, siete rondas alternadas
 | Sesión con 990 paredes + 100 pasos atrás | 469,6 µs | 10,0 µs | **47× más rápido** |
 | Sesión con 10 000 casillas + 100 pasos atrás | 4,59 ms | 93,2 µs | **49× más rápido** |
 
+En una ronda posterior de pulido sobre esa base (`c7952f5`, siete rondas A/B alternadas), la lectura XML bajó otro **-71,1 %** (**3,5×**), la escritura XML **-76,8 %** (**4,3×**), los pares de zumbadores **-14,6 %**, el par directo en mapa denso **-8,3 %** (**-14,3 %** pareado), los 99 movimientos **-6,9 %** y los sensores **-4,7 %** (detalle en [docs/motor-competencia.md](docs/motor-competencia.md)).
+
 La máquina virtual es completamente iterativa (nunca toca la pila nativa de Rust para la recursión del alumno): admite **64 999 llamadas anidadas** con **1,08 MiB** de memoria residente adicional y detiene el intento 65 000 con un error tipado de desbordamiento de pila.
 
 ---
@@ -74,7 +76,7 @@ La máquina virtual es completamente iterativa (nunca toca la pila nativa de Rus
 
 No basta con que sea rápido; tiene que coincidir donde importa:
 
-- **53 / 53** pruebas del workspace en `debug` y `release` (incluyendo pruebas de borde, límites, XML, traducción y reversa).
+- **67 / 67** pruebas del workspace en `debug` y `release` (incluyendo pruebas de borde, límites, XML, traducción y reversa).
 - **551 / 551** casos de `ReKarel-TestSuite` (134 soluciones Pascal, 134 Java, 15 errores en tiempo de ejecución y 268 traducciones cruzadas entre ambos dialectos).
 - **196 / 196** comparaciones de salida XML y contador de instrucciones contra `@rekarel/core 3.1.0-beta.7`.
 - **59 049 / 59 049** ejecuciones exhaustivas de *Ruta del faro*.

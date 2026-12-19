@@ -32,7 +32,7 @@ Se contrastó la salida de los programas de [ReKarel-TestSuite](https://github.c
 
 | Comprobación | Resultado |
 | --- | ---: |
-| Pruebas de Rust en desarrollo y en release | 53 por configuración |
+| Pruebas de Rust en desarrollo y en release | 67 por configuración |
 | Soluciones Pascal originales | 134 de 134 |
 | Soluciones Java originales | 134 de 134 |
 | Errores de ejecución esperados en XML | 15 de 15 |
@@ -105,6 +105,35 @@ El [CSV de esta revisión](motor-optimizacion.csv) contiene las 21 muestras de c
 - Los extremos de las paredes en XML admiten `X2` y `Y2` con mayúsculas.
 - Leer una fila o columna superior a 999 999 999 devuelve `Fault::Overflow` en mundos con límites personalizados.
 - `World::all_walls` conserva la firma de retorno pero ya no es `const`. `Code::op_count` y los índices de instrucciones reflejan el nuevo código compacto. Los contadores de ejecución mantienen el costo lógico de los marcadores.
+
+### Ronda de pulido posterior (XML, `World`, compilación y bordes)
+
+En una segunda ronda sobre la revisión `c7952f5` se optimizaron los dos puntos que habían quedado planos (`read_xml` y las operaciones directas sobre `World`), se investigó a nivel de ensamblador ARM64 el comportamiento de ThinLTO/`codegen-units = 1`, y se cerraron cinco casos borde de compatibilidad:
+
+- **XML sin DOM (`language/xml.rs`)**: `xml::input` incorpora un lector rápido en una sola pasada sobre `&[u8]` para el subconjunto ASCII sin entidades, con respaldo automático en `roxmltree` ante prolog, BOM, comentarios, CDATA, DTD, entidades, espacios de nombres o entradas no ASCII, conservando exactamente los límites de 16 MiB y 300 000 nodos. `Case::output` usa un búfer fijo en pila y una máscara de banderas sin asignaciones por fila.
+- **Mundo (`world.rs`)**: `Coord` ordena por empaquetado de 64 bits; `walls` pasa a `Option<Arc<BTreeSet<WallEdge>>>` (evita asignar y tocar contadores atómicos en mundos sin paredes, manteniendo compartición O(1) en laberintos); `try_pick_beeper` y `try_put_beeper` usan ruta directa `get_mut` y eliminan las variantes internas redundantes `*_with_limit`.
+- **Veredicto sobre ThinLTO y `codegen-units = 1`**: el desensamblado ARM64 mostró que `codegen-units = 1` reúne los cuatro llamadores de `World::flush_cell` y provoca que LLVM saque `flush_cell` de `try_move` (añadiendo una llamada incondicional en cada avance), induce a `RegAllocGreedy` a mantener `self`/`code`/`budget` en registros volátiles dentro de `State::drive` (16–19 copias y derrames extra en cada `Op::Move` y `Op::Read`), e infla `parse::pascal` 2,5× al incrustar `from_pascal` y la normalización no ASCII. Aislar esos bordes con `#[cold]`/`#[inline]` recuperó sensores y avance pero regresionó *Ruta del faro* (+15 %) o `returns_1000` (+16 %). Se mantiene el perfil `release` estándar de Cargo.
+- **Correcciones de compatibilidad y bordes**:
+  1. En Karel Java, `return fin;` se interpreta como retorno con valor en vez de confundirse con terminadores de Pascal (`parse.rs`).
+  2. Al traducir Pascal a Java (`print.rs`), las llamadas sin argumentos a `define-calculo` y `define-condicion` emiten `()` (compatible con `@rekarel/core`), conservando sin paréntesis los parámetros (incluido sombreado) y las globales como `currentRow`.
+  3. `xml::input` valida `mundoDeEjecucion` sin distinguir mayúsculas (`mundodeejecucion`).
+  4. `Case::to_xml` y `Case::output` escapan `\t`, `\n` y `\r` (`&#9;`, `&#10;`, `&#13;`) en atributos para preservar espacios de control en ida y vuelta XML 1.0.
+  5. `parse_output` concatena texto dividido por comentarios XML y ordena hermanos con atributos iguales de forma determinista.
+
+Mediciones A/B de esta ronda contra `c7952f5` (siete rondas alternadas en la misma sesión, Apple M4 Pro arm64, perfil `release`, medianas en ns):
+
+| Carga | `c7952f5` (ns) | Pulido (ns) | Cambio |
+| --- | ---: | ---: | ---: |
+| Lectura de XML (`read_xml`) | 3 503 | 1 014 | -71,1 % |
+| Escritura de XML (`write_xml`) | 492 | 114 | -76,8 % |
+| 1 000 pares de dejar y recoger (`beepers_1000`) | 8 852 | 7 559 | -14,6 % |
+| Par directo en mapa denso (`dense_pick_put`) | 12 | 11 | -8,3 % |
+| Par directo en mapa disperso (`sparse_put_pick`) | 14 | 13 | -7,1 % |
+| 99 movimientos (`move_99`) | 1 124 | 1 047 | -6,9 % |
+| 1 000 iteraciones con sensores (`sensors_1000`) | 14 649 | 13 962 | -4,7 % |
+| Pasillo con recursión (`corridor`) | 280 | 270 | -3,6 % |
+| Aula con 10 000 giros en bloques (`wrapped_turns_10000`) | 47 | 43 | -8,5 % |
+| Faro con `si` (ejecución) | 507 | 494 | -2,6 % |
 
 ## Mediciones históricas de la revisión anterior
 
