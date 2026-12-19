@@ -1,0 +1,14 @@
+<ejecucion version="1.1">
+  <condiciones instruccionesMaximasAEjecutar="10000000" longitudStack="65000" memoriaStack="65000" llamadaMaxima="5"/>
+  <mundos><mundo nombre="pasillo" ancho="5" alto="3">
+    <monton x="2" y="1" zumbadores="2"/>
+    <monton x="4" y="1" zumbadores="1"/>
+    <monton x="1" y="2" zumbadores="INFINITO"/>
+    <pared x1="4" y1="0" y2="1"/>
+    <pared x1="0" y1="1" x2="1"/>
+  </mundo></mundos>
+  <programas><programa nombre="p1" mundoDeEjecucion="pasillo" xKarel="1" yKarel="1" direccionKarel="ESTE" mochilaKarel="0">
+    <despliega tipo="UNIVERSO"/><despliega tipo="POSICION"/><despliega tipo="ORIENTACION"/>
+    <despliega tipo="MOCHILA"/><despliega tipo="AVANZA"/><despliega tipo="COGE_ZUMBADOR"/>
+  </programa></programas>
+</ejecucion>

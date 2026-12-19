@@ -1,0 +1,7 @@
+<resultados>
+  <mundos><mundo nombre="pasillo"><linea fila="2" compresionDeCeros="true">(1) 65535 </linea></mundo></mundos>
+  <programas><programa nombre="p1" resultadoEjecucion="FIN PROGRAMA">
+    <karel x="4" y="1" direccion="ESTE" mochila="3"/>
+    <instrucciones avanza="3" coge_zumbador="3"/>
+  </programa></programas>
+</resultados>

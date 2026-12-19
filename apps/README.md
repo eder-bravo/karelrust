@@ -1,6 +1,16 @@
 # Ruta del faro en dispositivos locales
 
-La versión de prueba incluye Predice y Refuta. Empieza en 7 × 7. En el menú de tres puntos puedes cambiar al tablero clásico de 4 × 3 o restaurar la distribución inicial. Toca el nombre del modo para cambiarlo y la regla bajo el tablero para elegir entre tres programas.
+## Recorrido de macOS
+
+Al abrir Karel en Mac, **Explora** permite avanzar, girar a la izquierda, recoger y dejar un zumbador. La sugerencia cambia según la posición, la orientación y la mochila. Puedes pasar a **Construye** cuando quieras. Allí preparas una secuencia de hasta 16 instrucciones antes de ejecutarla.
+
+En **Predice** estimas el resultado de una regla. En **Refuta** seleccionas un zumbador y después otra casilla de la ruta. En **Repara** pruebas una regla en tu mapa y en otro con un zumbador en la meta. **Audita** presenta dos soluciones en orden aleatorio. Basta un fallo reproducible para rechazar una solución. Para aceptarla en los tres mapas hay que superar las tres pruebas.
+
+El menú **Recorrido** permite cambiar de actividad o abrir **Ruta del faro · libre**. El progreso se conserva durante la sesión. Tras compilar para macOS, ejecuta `scripts/test-journey.sh` para comprobar el flujo con Rust y los enlaces Swift.
+
+## Ruta del faro en modo libre
+
+En iOS y Android esta es la vista inicial. Incluye Predice y Refuta. Empieza en 7 × 7. En el menú de tres puntos puedes cambiar al tablero clásico de 4 × 3 o restaurar la distribución inicial. Toca el nombre del modo para cambiarlo y la regla bajo el tablero para elegir entre tres programas.
 
 En Predice, fija una cantidad y pulsa **Comprobar**. En Refuta, toca cada casilla de la ruta para alternar entre cero, una y dos fichas. Prueba el mapa, pausa y revisa pasos hacia atrás o hacia adelante. Los mapas y las respuestas permanecen en memoria.
 

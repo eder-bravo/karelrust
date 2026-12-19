@@ -1,7 +1,7 @@
 import SwiftUI
 import ImageIO
 
-private extension Color {
+extension Color {
     init(_ hex: Int) {
         self.init(red: Double(hex >> 16)/255, green: Double((hex >> 8) & 255)/255, blue: Double(hex & 255)/255)
     }
@@ -23,12 +23,12 @@ private let glyphs: [String: CGImage] = {
     })
 }()
 
-private func glyph(_ name: String, _ size: CGFloat) -> some View {
+func glyph(_ name: String, _ size: CGFloat) -> some View {
     Image(decorative: glyphs[name]!, scale: 1)
         .resizable().interpolation(.high).frame(width: size, height: size)
 }
 
-private enum Rule: String, CaseIterable {
+enum Rule: String, CaseIterable {
     case once = "if_pick_one", all = "while_pick_all", skip = "clear_all_except_last"
     var title: String {
         switch self {
@@ -39,10 +39,12 @@ private enum Rule: String, CaseIterable {
     }
 }
 
-private struct Board: View {
+struct Board: View {
     let run: FaroReplay
     let step: Int
     let editable: Bool
+    var trail: [FfiCoord]? = nil
+    var selected: Int? = nil
     let edit: (Int) -> Void
     private var frame: FaroFrame { run.frames[step] }
     private var angle: Double {
@@ -53,12 +55,15 @@ private struct Board: View {
         case .south: 90
         }
     }
-    private func marker(_ i: Int, _ w: CGFloat) -> some View {
+    @ViewBuilder private func marker(_ i: Int, _ w: CGFloat) -> some View {
         let c = run.path[i], count = frame.cells[i]
         let here = c == frame.position, last = i == run.path.count-1
         let failed = c == run.defect && step == run.frames.count-1
         let symbol = min(76, w)
-        return ZStack {
+        let content = ZStack {
+            if selected == i {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(Color.brand, lineWidth: 3).padding(3)
+            }
             if failed && !last { Color(0xFFF0F3) }
             if here {
                 glyph("mark", symbol * 0.83).rotationEffect(.degrees(angle))
@@ -73,9 +78,15 @@ private struct Board: View {
             }
         }
         .frame(width: w, height: w).contentShape(Rectangle())
-        .onTapGesture { if editable { edit(i) } }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Casilla \(c.x), \(c.y). \(count) fichas\(here ? ", Karel" : "")\(last ? ", meta" : "")")
+        let label = "Casilla \(c.x), \(c.y). \(count) \(count == 1 ? "zumbador" : "zumbadores")\(here ? ", Karel" : "")\(last ? ", meta" : "")"
+        if editable {
+            Button { edit(i) } label: { content }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(selected == i ? .isSelected : [])
+        } else {
+            content.accessibilityElement(children: .ignore).accessibilityLabel(label)
+        }
     }
 
     var body: some View {
@@ -102,7 +113,7 @@ private struct Board: View {
                     }
                 }.stroke(Color(0xE4E3EF))
                 Path { p in
-                    for (i,c) in run.path.enumerated() {
+                    for (i,c) in (trail ?? run.path).enumerated() {
                         let point = center(c)
                         if i == 0 { p.move(to: point) } else { p.addLine(to: point) }
                     }
@@ -124,7 +135,7 @@ private struct Board: View {
     }
 }
 
-private struct Mission: View {
+struct Mission: View {
     @State private var rule = Rule.once
     @State private var replay: FaroReplay?
     @State private var refute = false
@@ -351,12 +362,19 @@ private struct Mission: View {
     }
 }
 
+#if !JOURNEY_TEST
 @main
 struct KarelApp: App {
     var body: some Scene {
         #if os(macOS)
         Window("Karel", id: "mission") {
-            Mission().frame(minWidth: 940, minHeight: 720)
+            Group {
+                if CommandLine.arguments.contains(where: { ["--refuta","--classic","--play","--step","--faro"].contains($0) }) {
+                    Mission()
+                } else {
+                    Journey()
+                }
+            }.frame(minWidth: 940, minHeight: 680)
                 .onAppear {
                     NSApp.activate(ignoringOtherApps: true)
                     #if DEBUG
@@ -376,3 +394,4 @@ struct KarelApp: App {
         #endif
     }
 }
+#endif

@@ -63,25 +63,25 @@ pub enum VmStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Frame {
     Exec {
-        stmt: usize,
+        stmt: u32,
     },
     RootSeq {
-        next_offset: usize,
+        next_offset: u32,
     },
     Seq {
-        start: usize,
-        len: usize,
-        next_offset: usize,
+        start: u32,
+        len: u32,
+        next_offset: u32,
     },
     Repeat {
         node_id: Option<NodeId>,
         remaining: u32,
-        body: usize,
+        body: u32,
     },
     While {
         node_id: Option<NodeId>,
-        cond: usize,
-        body: usize,
+        cond: u32,
+        body: u32,
     },
 }
 
@@ -101,7 +101,9 @@ impl VmState {
         let frames = if program.arena().root_children.is_empty() {
             Vec::new()
         } else {
-            vec![Frame::RootSeq { next_offset: 0 }]
+            let mut frames = Vec::with_capacity(8);
+            frames.push(Frame::RootSeq { next_offset: 0 });
+            frames
         };
         Self {
             world,
@@ -154,7 +156,6 @@ fn finish_with(state: &mut VmState, reason: StopReason, node_id: Option<NodeId>)
         direction: state.world.karel_dir(),
     };
     state.status = VmStatus::Finished(reason);
-    state.last_event = Some(event.clone());
     event
 }
 
@@ -219,17 +220,18 @@ fn push_frame(
     Ok(())
 }
 
-/// Performs exactly one atomic VM micro-transition on `state`.
+/// Performs a VM transition. Fast execution may combine logically equivalent transitions.
 ///
 /// Returns:
-/// - `Some(event)` when this transition produced a visible pedagogical step or
-///   terminated execution (including runtime error or budget exhaustion).
-/// - `None` when this transition was purely internal bookkeeping (such as
-///   entering or advancing a sequence frame).
+/// - A halt event at termination, including errors and exhausted budgets.
+/// - A visible step when `EMIT` is set. The fast path skips building these
+///   events, including reconstructing condition trees. Counters always advance
+///   according to the same rules.
+/// - `None` otherwise.
 ///
 /// This is the **single transition function** powering both [`run_fast`] and
 /// [`crate::session::Session::step_forward`].
-pub(crate) fn transition_one(
+pub(crate) fn transition_one<const EMIT: bool>(
     program: &ValidatedProgram,
     state: &mut VmState,
     limits: &Limits,
@@ -249,58 +251,48 @@ pub(crate) fn transition_one(
     }
     state.counters.internal_ops = state.counters.internal_ops.saturating_add(1);
 
-    let frame = match state.frames.pop() {
-        Some(f) => f,
-        None => {
-            return Some(finish_with(state, StopReason::HaltedNormally, None));
-        }
-    };
-
     let arena = program.arena();
-
-    match frame {
-        Frame::RootSeq { next_offset } => {
-            if let Some(&child) = arena.root_children.get(next_offset) {
-                if let Err(reason) = push_frame(
-                    state,
-                    Frame::RootSeq {
-                        next_offset: next_offset + 1,
-                    },
-                    limits,
-                    None,
-                ) {
-                    return Some(finish_with(state, reason, None));
+    let Some(frame) = state.frames.last_mut() else {
+        return Some(finish_with(state, StopReason::HaltedNormally, None));
+    };
+    match *frame {
+        Frame::RootSeq { .. } | Frame::Seq { .. } => {
+            let (offset, child) = match frame {
+                Frame::RootSeq { next_offset } => {
+                    let child = arena.root_children.get(*next_offset as usize).copied();
+                    (next_offset, child)
                 }
-                if let Err(reason) = push_frame(state, Frame::Exec { stmt: child.0 }, limits, None)
-                {
-                    return Some(finish_with(state, reason, None));
+                Frame::Seq {
+                    start,
+                    len,
+                    next_offset,
+                } => {
+                    let child = (*next_offset < *len)
+                        .then(|| arena.seq_children[(*start + *next_offset) as usize]);
+                    (next_offset, child)
                 }
+                _ => unreachable!(),
+            };
+            let Some(child) = child else {
+                state.frames.pop();
+                return None;
+            };
+            *offset += 1;
+            // The initial root exists even with a zero stack limit.
+            if limits.max_stack_depth == 0 {
+                state.frames.pop();
             }
-            None
-        }
-        Frame::Seq {
-            start,
-            len,
-            next_offset,
-        } => {
-            if next_offset < len {
-                let child = arena.seq_children[start + next_offset];
-                if let Err(reason) = push_frame(
-                    state,
-                    Frame::Seq {
-                        start,
-                        len,
-                        next_offset: next_offset + 1,
-                    },
-                    limits,
-                    None,
-                ) {
-                    return Some(finish_with(state, reason, None));
-                }
-                if let Err(reason) = push_frame(state, Frame::Exec { stmt: child.0 }, limits, None)
-                {
-                    return Some(finish_with(state, reason, None));
-                }
+            // Inline the child's Exec transition only if both checks pass.
+            // Otherwise take the regular path to preserve fault precedence.
+            if !EMIT
+                && state.frames.len() < limits.max_stack_depth
+                && state.counters.internal_ops < limits.max_internal_ops
+            {
+                state.counters.internal_ops += 1;
+                return exec_stmt::<false>(program, child, state, limits);
+            }
+            if let Err(reason) = push_frame(state, Frame::Exec { stmt: child.0 }, limits, None) {
+                return Some(finish_with(state, reason, None));
             }
             None
         }
@@ -309,6 +301,7 @@ pub(crate) fn transition_one(
             remaining,
             body,
         } => {
+            state.frames.pop();
             if remaining == 0 {
                 return None;
             }
@@ -336,20 +329,19 @@ pub(crate) fn transition_one(
             state.counters.language_instructions =
                 state.counters.language_instructions.saturating_add(1);
             state.counters.pedagogical_steps = state.counters.pedagogical_steps.saturating_add(1);
-            let event = StepEvent::RepeatStep {
+            EMIT.then(|| StepEvent::RepeatStep {
                 remaining_after: next_remaining,
                 node_id,
                 position: state.world.karel_pos(),
                 direction: state.world.karel_dir(),
-            };
-            state.last_event = Some(event.clone());
-            Some(event)
+            })
         }
         Frame::While {
             node_id,
             cond,
             body,
         } => {
+            state.frames.pop();
             if let Err(reason) = check_common_step_budgets(state, limits, node_id) {
                 return Some(finish_with(state, reason, node_id));
             }
@@ -376,28 +368,29 @@ pub(crate) fn transition_one(
                     return Some(finish_with(state, reason, node_id));
                 }
             }
-            let event = StepEvent::Branch {
+            EMIT.then(|| StepEvent::Branch {
                 cond: arena.materialize_cond(cond_idx),
                 result,
                 node_id,
                 position: state.world.karel_pos(),
                 direction: state.world.karel_dir(),
-            };
-            state.last_event = Some(event.clone());
-            Some(event)
+            })
         }
-        Frame::Exec { stmt } => exec_stmt(program, StmtIdx(stmt), state, limits),
+        Frame::Exec { stmt } => {
+            state.frames.pop();
+            exec_stmt::<EMIT>(program, StmtIdx(stmt), state, limits)
+        }
     }
 }
 
-fn exec_stmt(
+fn exec_stmt<const EMIT: bool>(
     program: &ValidatedProgram,
     stmt_idx: StmtIdx,
     state: &mut VmState,
     limits: &Limits,
 ) -> Option<StepEvent> {
     let arena = program.arena();
-    match arena.stmts[stmt_idx.0] {
+    match arena.stmts[stmt_idx.0 as usize] {
         FlatStmt::Move { node_id } => {
             if let Err(reason) = check_common_step_budgets(state, limits, node_id) {
                 return Some(finish_with(state, reason, node_id));
@@ -424,14 +417,12 @@ fn exec_stmt(
                 return Some(finish_with(state, StopReason::RuntimeError(err), node_id));
             }
             state.counters.moves = state.counters.moves.saturating_add(1);
-            let event = StepEvent::Action {
+            EMIT.then(|| StepEvent::Action {
                 kind: ActionKind::Moved,
                 node_id,
                 position: state.world.karel_pos(),
                 direction: state.world.karel_dir(),
-            };
-            state.last_event = Some(event.clone());
-            Some(event)
+            })
         }
         FlatStmt::TurnLeft { node_id } => {
             if let Err(reason) = check_common_step_budgets(state, limits, node_id) {
@@ -451,14 +442,12 @@ fn exec_stmt(
             state.counters.pedagogical_steps = state.counters.pedagogical_steps.saturating_add(1);
             state.world.turn_left();
             state.counters.turns = state.counters.turns.saturating_add(1);
-            let event = StepEvent::Action {
+            EMIT.then(|| StepEvent::Action {
                 kind: ActionKind::TurnedLeft,
                 node_id,
                 position: state.world.karel_pos(),
                 direction: state.world.karel_dir(),
-            };
-            state.last_event = Some(event.clone());
-            Some(event)
+            })
         }
         FlatStmt::PickBeeper { node_id } => {
             if let Err(reason) = check_common_step_budgets(state, limits, node_id) {
@@ -476,7 +465,12 @@ fn exec_stmt(
             state.counters.language_instructions =
                 state.counters.language_instructions.saturating_add(1);
             state.counters.pedagogical_steps = state.counters.pedagogical_steps.saturating_add(1);
-            if let Err(kind) = state.world.try_pick_beeper() {
+            let action = if EMIT {
+                state.world.try_pick_beeper()
+            } else {
+                state.world.transfer(true, u32::MAX)
+            };
+            if let Err(kind) = action {
                 let err = RuntimeError {
                     kind,
                     position: state.world.karel_pos(),
@@ -486,14 +480,12 @@ fn exec_stmt(
                 return Some(finish_with(state, StopReason::RuntimeError(err), node_id));
             }
             state.counters.picks = state.counters.picks.saturating_add(1);
-            let event = StepEvent::Action {
+            EMIT.then(|| StepEvent::Action {
                 kind: ActionKind::PickedBeeper,
                 node_id,
                 position: state.world.karel_pos(),
                 direction: state.world.karel_dir(),
-            };
-            state.last_event = Some(event.clone());
-            Some(event)
+            })
         }
         FlatStmt::PutBeeper { node_id } => {
             if let Err(reason) = check_common_step_budgets(state, limits, node_id) {
@@ -511,7 +503,12 @@ fn exec_stmt(
             state.counters.language_instructions =
                 state.counters.language_instructions.saturating_add(1);
             state.counters.pedagogical_steps = state.counters.pedagogical_steps.saturating_add(1);
-            if let Err(kind) = state.world.try_put_beeper() {
+            let action = if EMIT {
+                state.world.try_put_beeper()
+            } else {
+                state.world.transfer(false, u32::MAX)
+            };
+            if let Err(kind) = action {
                 let err = RuntimeError {
                     kind,
                     position: state.world.karel_pos(),
@@ -521,14 +518,12 @@ fn exec_stmt(
                 return Some(finish_with(state, StopReason::RuntimeError(err), node_id));
             }
             state.counters.puts = state.counters.puts.saturating_add(1);
-            let event = StepEvent::Action {
+            EMIT.then(|| StepEvent::Action {
                 kind: ActionKind::PutBeeper,
                 node_id,
                 position: state.world.karel_pos(),
                 direction: state.world.karel_dir(),
-            };
-            state.last_event = Some(event.clone());
-            Some(event)
+            })
         }
         FlatStmt::TurnOff { node_id } => {
             if let Err(reason) = check_common_step_budgets(state, limits, node_id) {
@@ -585,15 +580,13 @@ fn exec_stmt(
             {
                 return Some(finish_with(state, reason, node_id));
             }
-            let event = StepEvent::Branch {
+            EMIT.then(|| StepEvent::Branch {
                 cond: arena.materialize_cond(cond),
                 result,
                 node_id,
                 position: state.world.karel_pos(),
                 direction: state.world.karel_dir(),
-            };
-            state.last_event = Some(event.clone());
-            Some(event)
+            })
         }
         FlatStmt::IfElse {
             node_id,
@@ -613,21 +606,50 @@ fn exec_stmt(
             {
                 return Some(finish_with(state, reason, node_id));
             }
-            let event = StepEvent::Branch {
+            EMIT.then(|| StepEvent::Branch {
                 cond: arena.materialize_cond(cond),
                 result,
                 node_id,
                 position: state.world.karel_pos(),
                 direction: state.world.karel_dir(),
-            };
-            state.last_event = Some(event.clone());
-            Some(event)
+            })
         }
         FlatStmt::Repeat {
             node_id,
             count,
             body,
         } => {
+            // A pure turn loop is a rotation modulo four. Charge both the
+            // Repeat and Exec transitions. Fall through at every tight limit
+            // so a failure still reports its exact node, counters and state.
+            if !EMIT
+                && count > 1
+                && let Some((turns, ops, depth)) = turn_cost(program, body, count)
+            {
+                let steps = turns + u64::from(count);
+                let c = &mut state.counters;
+                if limits.max_stack_depth.saturating_sub(state.frames.len()) >= depth
+                    && limits.max_internal_ops.saturating_sub(c.internal_ops) >= ops
+                    && limits
+                        .max_language_instructions
+                        .saturating_sub(c.language_instructions)
+                        >= steps
+                    && limits
+                        .max_pedagogical_steps
+                        .saturating_sub(c.pedagogical_steps)
+                        >= steps
+                    && limits.max_turns.saturating_sub(c.turns) >= turns
+                {
+                    c.internal_ops += ops;
+                    c.language_instructions += steps;
+                    c.pedagogical_steps += steps;
+                    c.turns += turns;
+                    for _ in 0..turns % 4 {
+                        state.world.turn_left();
+                    }
+                    return None;
+                }
+            }
             if count > 0
                 && let Err(reason) = push_frame(
                     state,
@@ -670,7 +692,7 @@ fn exec_stmt(
 ///
 /// Powered by the exact same `transition_one` function used by interactive sessions.
 pub fn run_fast(program: &ValidatedProgram, initial_world: World, limits: &Limits) -> RunResult {
-    run_observed(program, initial_world, limits, |_| {})
+    run::<false>(program, initial_world, limits, |_| {})
 }
 
 /// Observe visible events without exposing mutable VM frames to a different program.
@@ -678,14 +700,24 @@ pub fn run_observed(
     program: &ValidatedProgram,
     initial_world: World,
     limits: &Limits,
+    observe: impl FnMut(&StepEvent),
+) -> RunResult {
+    run::<true>(program, initial_world, limits, observe)
+}
+
+fn run<const EMIT: bool>(
+    program: &ValidatedProgram,
+    initial_world: World,
+    limits: &Limits,
     mut observe: impl FnMut(&StepEvent),
 ) -> RunResult {
     let mut state = VmState::new(program, initial_world);
     while !state.is_finished() {
-        if let Some(event) = transition_one(program, &mut state, limits) {
+        if let Some(event) = transition_one::<EMIT>(program, &mut state, limits) {
             observe(&event);
         }
     }
+    state.world.flush_cell();
     let stop_reason = match state.status {
         VmStatus::Finished(reason) => reason,
         VmStatus::Running => StopReason::HaltedNormally,
@@ -694,5 +726,32 @@ pub fn run_observed(
         world: state.world,
         counters: state.counters,
         stop_reason,
+    }
+}
+
+// A wrapped body adds Exec(Sequence), a Seq transition per child and a
+// final Seq pop. An extra frame is live while a child is executing.
+fn turn_cost(program: &ValidatedProgram, body: StmtIdx, count: u32) -> Option<(u64, u64, usize)> {
+    let arena = program.arena();
+    let n = u64::from(count);
+    match arena.stmts[body.0 as usize] {
+        FlatStmt::TurnLeft { .. } => Some((n, 2 * n, 2)),
+        FlatStmt::Sequence {
+            children_start,
+            children_len,
+            ..
+        } if children_len > 0 => {
+            let children = &arena.seq_children
+                [children_start as usize..(children_start + children_len) as usize];
+            if !children
+                .iter()
+                .all(|i| matches!(arena.stmts[i.0 as usize], FlatStmt::TurnLeft { .. }))
+            {
+                return None;
+            }
+            let k = u64::from(children_len);
+            Some((n * k, n.checked_mul(3 + 2 * k)?, 3))
+        }
+        _ => None,
     }
 }

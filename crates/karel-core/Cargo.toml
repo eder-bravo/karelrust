@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-serde.workspace = true
+roxmltree = "0.21.1"
+serde = {workspace=true, features=["rc"]}
 thiserror.workspace = true
 
 [dev-dependencies]

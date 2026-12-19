@@ -32,6 +32,21 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Compile Pascal, Java or a versioned structured module and evaluate an OMI world.
+    Run {
+        source: std::path::PathBuf,
+        input: std::path::PathBuf,
+        #[arg(long)]
+        expected: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write the checked program as Karel Pascal, Java or structured JSON.
+    Format {
+        source: std::path::PathBuf,
+        #[arg(value_enum)]
+        dialect: OutputDialect,
+    },
     /// Run deterministic lesson demos.
     Demo {
         #[command(subcommand)]
@@ -254,9 +269,91 @@ fn cmd_demo_corredor() -> ExitCode {
     }
 }
 
+#[derive(Debug, Clone, clap::ValueEnum)]
+enum OutputDialect {
+    Pascal,
+    Java,
+    Json,
+}
+use karel_core::language::{self, Dialect, Module, xml};
+use std::path::Path;
+fn source(path: &Path) -> Result<Module, String> {
+    let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("");
+    if extension == "json" {
+        return serde_json::from_str(&s).map_err(|e| e.to_string());
+    }
+    let dialect = if matches!(extension, "java" | "kj")
+        || s.trim_start().starts_with("class ")
+        || s.trim_start().starts_with("import ")
+    {
+        Dialect::Java
+    } else {
+        Dialect::Pascal
+    };
+    language::parse(&s, dialect).map_err(|e| e.to_string())
+}
+fn format_file(file: &Path, to: OutputDialect) -> Result<String, String> {
+    let module = source(file)?;
+    if matches!(to, OutputDialect::Json) {
+        module.compile().map_err(|e| e.to_string())?;
+        return serde_json::to_string_pretty(&module).map_err(|e| e.to_string());
+    }
+    language::format_source(
+        &module,
+        if matches!(to, OutputDialect::Java) {
+            Dialect::Java
+        } else {
+            Dialect::Pascal
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+fn run_file(
+    file: &Path,
+    input: &Path,
+    expected: Option<&Path>,
+    json: bool,
+) -> Result<String, String> {
+    let code = source(file)?.into_code().map_err(|e| e.to_string())?;
+    let case = xml::input(&std::fs::read_to_string(input).map_err(|e| e.to_string())?)?;
+    let report = code.run(case.world.clone(), case.budget);
+    if let Some(path) = expected
+        && !case.matches(
+            &report,
+            &std::fs::read_to_string(path).map_err(|e| e.to_string())?,
+        )?
+    {
+        return Err(format!("Output mismatch: {}", case.output(&report)?));
+    }
+    if json {
+        serde_json::to_string(&report).map_err(|e| e.to_string())
+    } else {
+        case.output(&report)
+    }
+}
+fn write_result(r: Result<String, String>) -> ExitCode {
+    match r {
+        Ok(s) => {
+            println!("{s}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Run {
+            source,
+            input,
+            expected,
+            json,
+        } => write_result(run_file(&source, &input, expected.as_deref(), json)),
+        Commands::Format { source, dialect } => write_result(format_file(&source, dialect)),
         Commands::Demo { mission } => match mission {
             DemoMission::Faro => cmd_demo_faro(),
             DemoMission::Corredor => cmd_demo_corredor(),

@@ -26,7 +26,7 @@ impl Default for WorldBounds {
 /// cleanly exhausts its budget and terminates deterministically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
-    /// Maximum atomic VM micro-transitions (`transition_one` calls).
+    /// Maximum logical micro-transitions, including those executed in batches.
     pub max_internal_ops: u64,
     /// Maximum language-level instructions executed/evaluated.
     pub max_language_instructions: u64,
@@ -42,7 +42,7 @@ pub struct Limits {
     pub max_puts: u64,
     /// Maximum explicit heap stack depth allowed during execution.
     pub max_stack_depth: usize,
-    /// Maximum number of reversible snapshots kept in [`crate::session::Session`].
+    /// Maximum number of reversible steps kept in [`crate::session::Session`].
     pub max_history_entries: usize,
 }
 

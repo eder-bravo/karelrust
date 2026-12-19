@@ -813,3 +813,196 @@ fn replace_world_rejects_oversized_world_without_clearing_history() {
     assert_eq!(session.history_len(), hist_before);
     assert_eq!(session.state(), &state_before);
 }
+
+#[test]
+fn fast_observed_and_reversible_runs_agree_even_at_limits() {
+    let condition = Cond::or(
+        !Cond::FacingEast,
+        Cond::and(Cond::FrontIsClear, Cond::NextToBeeper),
+    );
+    let program = ValidatedProgram::new(Program::new(vec![
+        Stmt::if_then(condition.clone(), Stmt::pick_beeper()),
+        Stmt::repeat(
+            2,
+            Stmt::sequence(vec![Stmt::turn_left(), Stmt::turn_left()]),
+        ),
+        Stmt::put_beeper(),
+        Stmt::while_do(Cond::NextToBeeper, Stmt::pick_beeper()),
+        Stmt::mv(),
+        Stmt::turn_off(),
+    ]))
+    .unwrap();
+    let mut world = corridor(2);
+    world
+        .set_beepers(Coord::new(1, 1), BeeperCount::Finite(1))
+        .unwrap();
+
+    let normal = Limits::default();
+    for limits in [
+        normal,
+        Limits {
+            max_turns: 2,
+            ..normal
+        },
+        Limits {
+            max_pedagogical_steps: 1,
+            ..normal
+        },
+        Limits {
+            max_internal_ops: 0,
+            ..normal
+        },
+        Limits {
+            max_stack_depth: 1,
+            ..normal
+        },
+    ] {
+        let fast = run_fast(&program, world.clone(), &limits);
+        let mut events = Vec::new();
+        let observed = karel_core::run_observed(&program, world.clone(), &limits, |ev| {
+            events.push(ev.clone())
+        });
+        assert_eq!(observed, fast);
+        if limits == normal {
+            assert!(
+                matches!(&events[0], StepEvent::Branch {cond, result: true, ..} if cond == &condition)
+            );
+            assert_eq!(fast.stop_reason, StopReason::HaltedNormally);
+        } else {
+            assert!(matches!(fast.stop_reason, StopReason::BudgetExceeded(_)));
+        }
+        for capacity in [0, normal.max_history_entries] {
+            let mut session = Session::new(
+                program.clone(),
+                world.clone(),
+                Limits {
+                    max_history_entries: capacity,
+                    ..limits
+                },
+            );
+            let initial = session.state().clone();
+            for event in &events {
+                assert_eq!(&session.step_forward().unwrap(), event);
+                assert_eq!(session.last_event(), Some(event));
+            }
+            assert_eq!(session.state().world(), &fast.world);
+            assert_eq!(session.state().counters(), &fast.counters);
+            assert_eq!(
+                session.state().status(),
+                &VmStatus::Finished(fast.stop_reason.clone())
+            );
+            if capacity == 0 {
+                assert_eq!(session.step_backward(), Err(CoreError::NoHistoryToStepBack));
+            } else {
+                for i in (0..events.len()).rev() {
+                    session.step_backward().unwrap();
+                    assert_eq!(session.last_event(), events[..i].last());
+                }
+                assert_eq!(session.state(), &initial);
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_repeats_preserve_every_turn_and_the_exact_budget_boundary() {
+    let program = ValidatedProgram::new(Program::new(vec![
+        Stmt::repeat(10, Stmt::repeat(1000, Stmt::turn_left())),
+        Stmt::turn_off(),
+    ]))
+    .unwrap();
+    let mut limits = Limits {
+        max_internal_ops: 20_024,
+        max_language_instructions: 20_011,
+        max_pedagogical_steps: 20_011,
+        max_turns: 10_000,
+        ..Limits::default()
+    };
+    let mut turns = 0;
+    let observed = karel_core::run_observed(&program, corridor(1), &limits, |event| {
+        if matches!(
+            event,
+            StepEvent::Action {
+                kind: ActionKind::TurnedLeft,
+                ..
+            }
+        ) {
+            turns += 1;
+        }
+    });
+    let result = run_fast(&program, corridor(1), &limits);
+    assert_eq!(result, observed);
+    assert_eq!(turns, 10_000);
+    assert_eq!(result.counters.turns, 10_000);
+    assert_eq!(result.counters.internal_ops, 20_024);
+    assert_eq!(result.counters.pedagogical_steps, 20_011);
+    assert_eq!(result.world.karel_dir(), Direction::East);
+    assert_eq!(result.stop_reason, StopReason::HaltedNormally);
+
+    limits.max_turns -= 1;
+    let capped = run_fast(&program, corridor(1), &limits);
+    assert!(
+        matches!(capped.stop_reason,StopReason::BudgetExceeded(b) if b.kind==BudgetKind::Turns && b.used==9_999)
+    );
+    assert_eq!(capped.world.karel_dir(), Direction::South);
+}
+
+#[test]
+fn wrapped_rotation_budgets_and_stack_restore() {
+    let p = ValidatedProgram::new(Program::new(vec![
+        Stmt::repeat(
+            3,
+            Stmt::sequence(vec![Stmt::turn_left(), Stmt::turn_left()]),
+        ),
+        Stmt::sequence(vec![
+            Stmt::pick_beeper(),
+            Stmt::put_beeper(),
+            Stmt::turn_off(),
+        ]),
+    ]))
+    .unwrap();
+    let mut w = corridor(4);
+    w.set_beepers(Coord::new(1, 1), BeeperCount::Finite(1))
+        .unwrap();
+    let mut walls = w.clone();
+    walls.add_wall(Coord::new(1, 1), Direction::East).unwrap();
+    assert!(w.is_front_clear() && !walls.is_front_clear());
+    for n in 0..40 {
+        let l = Limits {
+            max_history_entries: 4,
+            ..Limits::default()
+        };
+        for b in [
+            Limits {
+                max_internal_ops: n,
+                ..l
+            },
+            Limits { max_turns: n, ..l },
+            Limits {
+                max_stack_depth: n as usize,
+                ..l
+            },
+            Limits {
+                max_language_instructions: n,
+                ..l
+            },
+            Limits {
+                max_pedagogical_steps: n,
+                ..l
+            },
+        ] {
+            let expected = karel_core::run_observed(&p, w.clone(), &b, |_| {});
+            assert_eq!(run_fast(&p, w.clone(), &b), expected, "{b:?}");
+            let mut s = Session::new(p.clone(), w.clone(), b);
+            let mut trace = vec![];
+            while !s.state().is_finished() {
+                trace.push(s.state().clone());
+                s.step_forward().unwrap();
+            }
+            for state in trace.iter().rev().take(4) {
+                assert_eq!(s.step_backward().unwrap(), state);
+            }
+            assert!(!s.can_step_backward());
+        }
+    }
+}

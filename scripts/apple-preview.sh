@@ -35,6 +35,8 @@ $icon
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 </dict></plist>
 PLIST
-SDKROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" swiftc -parse-as-library -D DEBUG -target "$triple" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" -Xcc -fmodule-map-file="$src/karel_ffiFFI.modulemap" "$src/karel_ffi.swift" apps/apple/Karel.swift "$lib/libkarel_ffi.a" -o "$exe/Karel"
+sources=(apps/apple/Karel.swift)
+if [[ "$dest" = mac ]]; then sources+=(apps/apple/Practice.swift apps/apple/Journey.swift); fi
+SDKROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" swiftc -parse-as-library -D DEBUG -target "$triple" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" -Xcc -fmodule-map-file="$src/karel_ffiFFI.modulemap" "$src/karel_ffi.swift" "${sources[@]}" "$lib/libkarel_ffi.a" -o "$exe/Karel"
 codesign -fs - "$bundle"
 echo "$bundle"

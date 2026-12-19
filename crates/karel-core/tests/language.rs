@@ -1,0 +1,551 @@
+use karel_core::{BeeperCount, Coord, Direction, World, language::*};
+const INPUT: &str = include_str!("../../../fixtures/competition/recursion.in");
+const EXPECTED: &str = include_str!("../../../fixtures/competition/recursion.out");
+const PASCAL: &str = include_str!("../../../fixtures/competition/recursion.pas");
+fn world() -> World {
+    World::new(
+        10,
+        10,
+        Coord::new(1, 1),
+        Direction::East,
+        BeeperCount::Finite(0),
+    )
+    .unwrap()
+}
+fn java(src: &str) -> Code {
+    compile(&format!("class program {{ {src} }}"), Dialect::Java).unwrap()
+}
+fn run(src: &str) -> Report {
+    java(src).run(world(), Budget::default())
+}
+fn exercise(code: &Code, w: World, b: Budget) {
+    let fast = code.run(w.clone(), b);
+    let mut session = code.session(w, b, 2000);
+    let mut trace = vec![session.report().clone()];
+    while session.step_forward() {
+        trace.push(session.report().clone());
+        assert!(trace.len() < 2000)
+    }
+    assert_eq!(&fast, session.report());
+    trace.pop();
+    for prev in trace.iter().rev() {
+        assert!(session.step_backward());
+        assert_eq!(prev, session.report())
+    }
+    assert!(!session.step_backward());
+    session.resume();
+    assert_eq!(session.report(), &fast);
+}
+#[test]
+fn xml_pascal_java_json_round_trip() {
+    let c = xml::input(INPUT).unwrap();
+    assert_eq!(c, xml::input(&c.to_xml()).unwrap());
+    let m = parse(PASCAL, Dialect::Pascal).unwrap();
+    let encoded = serde_json::to_string(&m).unwrap();
+    let restored: Module = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(m, restored);
+    for lang in [Dialect::Java, Dialect::Pascal] {
+        let text = format_source(&m, lang).unwrap();
+        let code = compile(&text, lang).unwrap();
+        let r = code.run(c.world.clone(), c.budget);
+        assert_eq!(r.status, Status::Finished);
+        assert_eq!(r.max_depth, 4);
+        assert!(
+            c.matches(&r, EXPECTED).unwrap(),
+            "{}",
+            c.output(&r).unwrap()
+        );
+        assert!(
+            !c.matches(&r, &EXPECTED.replace("mochila=\"3\"", "mochila=\"2\""))
+                .unwrap()
+        );
+        exercise(&code, c.world.clone(), c.budget);
+    }
+}
+#[test]
+fn nested_calls_multiple_args_returns_and_loop_cleanup() {
+    let src = "int amount(a,b){iterate(2){return succ(a,2);}return b;} bool even(n){if(iszero(n))return iszero(0);else return odd(pred(n));} bool odd(n){if(iszero(n))return iszero(1);else return even(pred(n));} program(){iterate(amount(1,amount(2,3))){ if(even(6)) move(); else turnleft(); }}";
+    let r = run(src);
+    assert_eq!(r.world.karel_pos().x, 4);
+    assert_eq!(r.max_depth, 7);
+    exercise(&java(src), world(), Budget::default());
+}
+#[test]
+fn stack_is_iterative_and_failure_is_typed() {
+    let c = java("void recurse(){recurse();} program(){recurse();}");
+    let r = c.run(world(), Budget::default());
+    assert_eq!(r.status, Status::Failed(Fault::Stack));
+    assert_eq!(r.max_depth, 64999);
+    let b = Budget {
+        depth: 20,
+        ..Budget::default()
+    };
+    exercise(&c, world(), b);
+    let c = java("void f(a,b){f(a,b);} program(){f(1,2);}");
+    for (b, e) in [
+        (
+            Budget {
+                memory: 4,
+                ..Budget::default()
+            },
+            Fault::Memory,
+        ),
+        (
+            Budget {
+                arguments: 1,
+                ..Budget::default()
+            },
+            Fault::Arguments,
+        ),
+        (
+            Budget {
+                values: 1,
+                ..Budget::default()
+            },
+            Fault::Values,
+        ),
+        (
+            Budget {
+                operations: 2,
+                ..Budget::default()
+            },
+            Fault::Operations,
+        ),
+    ] {
+        assert_eq!(c.run(world(), b).status, Status::Failed(e));
+        exercise(&c, world(), b)
+    }
+}
+#[test]
+fn limits_and_counters() {
+    let c = java("program(){iterate(10){iterate(1000)turnleft();}turnoff();}");
+    let r = c.run(world(), Budget::default());
+    assert_eq!(r.counters.turns, 10000);
+    assert_eq!(r.counters.language_instructions, 30031);
+    for (b, f) in [
+        (
+            Budget {
+                instructions: 3,
+                ..Budget::default()
+            },
+            Fault::Instructions,
+        ),
+        (
+            Budget {
+                turns: 3,
+                ..Budget::default()
+            },
+            Fault::Turns,
+        ),
+    ] {
+        let r = c.run(world(), b);
+        assert_eq!(r.status, Status::Failed(f));
+        exercise(&c, world(), b)
+    }
+    let r = java("program(){move();}").run(
+        world(),
+        Budget {
+            instructions: 1,
+            ..Budget::default()
+        },
+    );
+    assert_eq!(r.status, Status::Failed(Fault::Instructions));
+    assert_eq!(r.world.karel_pos().x, 2);
+}
+#[test]
+fn arithmetic_infinity_and_short_circuit() {
+    let r = run("program(){iterate(pred(0))move();if(pred(0)<0 && succ(pred(0))==0)turnleft();}");
+    assert_eq!(r.counters.turns, 1);
+    assert_eq!(r.counters.moves, 0);
+    assert_eq!(
+        run("program(){iterate(succ(999999999))move();}").status,
+        Status::Failed(Fault::Overflow)
+    );
+    assert_eq!(
+        run("program(){iterate(pred(pred(0,999999999)))move();}").status,
+        Status::Failed(Fault::Underflow)
+    );
+    let c=compile("import rekarel.*; class program{bool fail(){pickbeeper();return false;} program(){if(true || fail())snapshot(); if(false && fail())turnleft(); if(isinfinite(pred(beepersInBeeperBag)) && currentColumn==currentRow)putbeeper();}}",Dialect::Java).unwrap();
+    let mut w = world();
+    w.set_bag(BeeperCount::Infinite);
+    let r = c.run(w.clone(), Budget::default());
+    assert_eq!(r.status, Status::Finished);
+    assert_eq!(r.captures.len(), 1);
+    assert_eq!(r.counters.puts, 1);
+    assert_eq!(r.world.karel_bag(), BeeperCount::Infinite);
+    exercise(&c, w, Budget::default())
+}
+#[test]
+fn loop_control() {
+    let c = java(
+        "program(){iterate(3){iterate(4){turnleft(); break;}continue; move();} while(frontIsClear()){move();continue;}turnoff();}",
+    );
+    let r = c.run(world(), Budget::default());
+    assert_eq!(r.counters.turns, 3);
+    assert_eq!(r.counters.moves, 0);
+    exercise(&c, world(), Budget::default());
+}
+#[test]
+fn debugger_stack_breakpoints_and_bounded_rewind() {
+    let c = java(
+        "void walk(n){\n if(iszero(n))return;\n move();\n walk(pred(n));\n}\nprogram(){\nwalk(3);\nturnleft();}",
+    );
+    let mut d = c.session(world(), Budget::default(), 4);
+    d.breakpoints().insert(3);
+    d.resume();
+    assert_eq!(d.line(), Some(3));
+    assert_eq!(d.stack().next().unwrap().values, &[3]);
+    d.breakpoints().clear();
+    d.step_out();
+    assert_eq!(d.stack().count(), 0);
+    assert_eq!(d.report().counters.moves, 3);
+    d.reset();
+    d.step_over();
+    assert_eq!(d.stack().count(), 0);
+    assert_eq!(d.report().counters.moves, 3);
+    d.resume();
+    let expected = d.report().clone();
+    for _ in 0..4 {
+        assert!(d.step_backward())
+    }
+    assert!(!d.step_backward());
+    d.resume();
+    assert_eq!(d.report(), &expected);
+    exercise(
+        &java("program(){iterate(80)turnleft();}"),
+        world(),
+        Budget::default(),
+    )
+}
+#[test]
+fn invalid_sources() {
+    for bad in [
+        "program(){break;}",
+        "program(){continue;}",
+        "program(){bad();}",
+        "program(){move(1);}",
+        "program(){if(2)move();}",
+        "int g(){move();} program(){}",
+        "void f(n,n){}program(){}",
+        "void f(n){} program(){f();}",
+        "program(){iterate(currentRow)move();}",
+        "program(){iterate(succ(2,pred(1)))move();}",
+        "program(){return 1;}",
+        "program(){iterate(1000000000)move();}",
+        "program(){/*",
+    ] {
+        assert!(
+            compile(&format!("class program{{{bad}}}"), Dialect::Java).is_err(),
+            "{bad}"
+        );
+    }
+    let deep = format!(
+        "class program{{program(){{if({}frontIsClear())move();}}}}",
+        "!".repeat(10000)
+    );
+    assert!(compile(&deep, Dialect::Java).is_err());
+    for bad in [
+        "".to_string(),
+        INPUT.replace("ESTE", "UP"),
+        INPUT.replace("xKarel=\"1\"", "xKarel=\"0\""),
+        INPUT.replace("UNIVERSO", "XYZ"),
+        INPUT.replace("INFINITO", "-2"),
+    ] {
+        assert!(xml::input(&bad).is_err())
+    }
+}
+#[test]
+fn batch_equals_single_steps_at_every_rotation_boundary() {
+    use karel_core::{Limits, Program, Stmt, ValidatedProgram, run_fast, run_observed};
+    for n in 1..=9 {
+        let old = ValidatedProgram::new(Program::new(vec![
+            Stmt::repeat(n, Stmt::turn_left()),
+            Stmt::mv(),
+        ]))
+        .unwrap();
+        let code = java(&format!(
+            "program(){{iterate({n}){{turnleft();turnleft();}}move();}}"
+        ));
+        for limit in 0..=65 {
+            for b in [
+                Limits {
+                    max_stack_depth: limit as usize,
+                    ..Limits::default()
+                },
+                Limits {
+                    max_internal_ops: limit,
+                    ..Limits::default()
+                },
+                Limits {
+                    max_turns: limit,
+                    ..Limits::default()
+                },
+                Limits {
+                    max_language_instructions: limit,
+                    ..Limits::default()
+                },
+                Limits {
+                    max_pedagogical_steps: limit,
+                    ..Limits::default()
+                },
+            ] {
+                assert_eq!(
+                    run_fast(&old, world(), &b),
+                    run_observed(&old, world(), &b, |_| {})
+                );
+            }
+            for b in [
+                Budget {
+                    instructions: limit,
+                    ..Budget::default()
+                },
+                Budget {
+                    operations: limit,
+                    ..Budget::default()
+                },
+                Budget {
+                    turns: limit,
+                    ..Budget::default()
+                },
+            ] {
+                let mut d = code.session(world(), b, 0);
+                d.resume();
+                assert_eq!(&code.run(world(), b), d.report(), "n={n} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn stale_xml_entries_are_clipped_only_in_compatibility_mode() {
+    let src = INPUT.replace("UNIVERSO", "MUNDO").replace(
+        "</mundo>",
+        r#"
+    <posicionDump x="100" y="10"/><posicionDump x="1" y="0"/>
+    <posicionDump x="1" y="2"/><posicionDump x="1" y="2"/></mundo>"#,
+    );
+    assert!(xml::input_strict(&src).is_err());
+    let extra = INPUT.replace(
+        "</mundo>",
+        r#"<monton x="2" y="0" zumbadores="1"/></mundo>"#,
+    );
+    assert!(xml::input_strict(&extra).is_err());
+    assert_eq!(xml::input(&extra), xml::input(INPUT));
+    let c = xml::input(&src).unwrap();
+    assert_eq!(c.cells.len(), 1);
+    let result = compile(PASCAL, Dialect::Pascal)
+        .unwrap()
+        .run(c.world.clone(), c.budget);
+    assert!(c.matches(&result, EXPECTED).unwrap());
+    assert!(xml::input_strict(&INPUT.replace("monton x=\"1\"", "monton x=\"0\"")).is_err());
+}
+#[test]
+fn pascal_output_preserves_distinct_java_identifiers() {
+    let m=parse("class program {void regresa(x,y){iterate(y)turnleft();} void Name(){move();} void name(){turnleft();} program(){ Name(); regresa(0,2);name(); }}",Dialect::Java).unwrap();
+    let source = format_source(&m, Dialect::Pascal).unwrap();
+    let code = compile(&source, Dialect::Pascal).unwrap();
+    let a = m.compile().unwrap().run(world(), Budget::default());
+    let b = code.run(world(), Budget::default());
+    assert_eq!(a.world, b.world);
+    assert_eq!(a.counters, b.counters);
+}
+#[test]
+fn reversible_generated_worlds_and_early_exits() {
+    let c = java(
+        "void clear(n){while(nextToABeeper())pickbeeper();if(iszero(n)||frontIsBlocked())return;move();clear(pred(n));}program(){clear(9);iterate(2)turnleft();while(anyBeepersInBeeperBag())putbeeper();}",
+    );
+    for seed in 0..64 {
+        let mut w = world();
+        let end = seed % 9 + 1;
+        w.add_wall(Coord::new(end, 1), Direction::East).unwrap();
+        let mut count = 0;
+        for x in 1..=10 {
+            let n = (seed * x + 3 * x + seed / 3) % 5;
+            if x <= end {
+                count += n
+            }
+            w.set_beepers(Coord::new(x, 1), BeeperCount::Finite(n))
+                .unwrap();
+        }
+        let r = c.run(w.clone(), Budget::default());
+        assert_eq!(r.status, Status::Finished);
+        assert_eq!(r.world.karel_pos().x, end);
+        assert_eq!(r.world.beepers_at_karel(), BeeperCount::Finite(count));
+        exercise(&c, w.clone(), Budget::default());
+        let mut debug = c.session(w, Budget::default(), 128);
+        debug.resume();
+        for _ in 0..18 {
+            debug.step_backward();
+        }
+        debug.resume();
+        assert_eq!(debug.report(), &r);
+    }
+}
+
+#[test]
+fn pascal_underscore_names_and_mixed_case_wall_endpoints() {
+    let source = PASCAL.replacen("barre", "_Foo", 1).replace("barre", "_foo");
+    let m = parse(&source, Dialect::Pascal).unwrap();
+    let rendered = format_source(&m, Dialect::Pascal).unwrap();
+    assert!(rendered.contains("_foo"));
+    assert!(!rendered.contains("karel_id_"));
+    let case = xml::input(&INPUT.replace("x2=", "X2=").replace("y2=", "Y2=")).unwrap();
+    assert_eq!(case, xml::input(INPUT).unwrap());
+    let report = m.compile().unwrap().run(case.world.clone(), case.budget);
+    assert!(case.matches(&report, EXPECTED).unwrap());
+}
+
+#[test]
+fn step_over_finishes_call_comparison_and_branch() {
+    for (value, line) in [(2, 4), (1, 5)] {
+        let c = java(&format!(
+            "int f(a,b){{return b;}}\nprogram(){{\nif(f(1,2)=={value})\nturnleft();\nelse move();\nturnoff();}}"
+        ));
+        let mut d = c.session(world(), Budget::default(), 50);
+        d.step_over();
+        assert_eq!(d.line(), Some(line));
+        assert_eq!(d.stack().count(), 0);
+        assert_eq!(d.report().counters.moves + d.report().counters.turns, 0);
+        d.resume();
+        assert_eq!(d.report(), &c.run(world(), Budget::default()));
+    }
+}
+
+#[test]
+fn oversized_coordinates_fail_on_read_without_casting_to_negative() {
+    for name in ["currentColumn", "currentRow"] {
+        let c = compile(
+            &format!(
+                "import rekarel.*; class program{{program(){{iterate(succ({name}))turnleft();}}}}"
+            ),
+            Dialect::Java,
+        )
+        .unwrap();
+        let w = World::new_with_bounds(
+            u32::MAX,
+            u32::MAX,
+            Coord::new(u32::MAX, u32::MAX),
+            Direction::West,
+            BeeperCount::Finite(0),
+            karel_core::WorldBounds {
+                max_width: u32::MAX,
+                max_height: u32::MAX,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            c.run(w.clone(), Budget::default()).status,
+            Status::Failed(Fault::Overflow)
+        );
+        exercise(&c, w, Budget::default());
+    }
+}
+
+#[test]
+fn bounded_resume_matches_manual_steps_even_when_interrupted() {
+    let code = java("program(){iterate(12){\nturnleft();\nturnleft();\n}turnoff();}");
+    for cap in [0, 1, 2, 3, 7, 32, 100] {
+        for limit in 0..100 {
+            for b in [
+                Budget {
+                    operations: limit,
+                    ..Budget::default()
+                },
+                Budget {
+                    instructions: limit,
+                    ..Budget::default()
+                },
+                Budget {
+                    turns: limit,
+                    ..Budget::default()
+                },
+            ] {
+                let mut d = code.session(world(), b, cap);
+                let mut manual = code.session(world(), b, cap);
+                d.resume();
+                while manual.step_forward() {}
+                loop {
+                    assert_eq!(d.report(), manual.report(), "cap={cap} budget={b:?}");
+                    assert_eq!(d.line(), manual.line());
+                    let more = manual.step_backward();
+                    assert_eq!(d.step_backward(), more);
+                    if !more {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn reverse_deep_calls_and_cell_changes_across_evictions() {
+    let code = java(
+        "void f(n){if(iszero(n))return;putbeeper();f(pred(n));pickbeeper();} program(){f(150);turnoff();}",
+    );
+    let mut w = world();
+    w.set_bag(BeeperCount::Infinite);
+    for x in 1..=10 {
+        for y in 1..=10 {
+            w.set_beepers(Coord::new(x, y), BeeperCount::Finite(1))
+                .unwrap();
+        }
+    }
+    exercise(&code, w.clone(), Budget::default());
+    let mut d = code.session(w.clone(), Budget::default(), 175);
+    d.resume();
+    for _ in 0..175 {
+        assert!(d.step_backward());
+    }
+    assert!(!d.step_backward());
+    assert!(d.stack().count() > 0);
+    d.resume();
+    assert_eq!(d.report(), &code.run(w, Budget::default()));
+}
+
+#[test]
+fn resume_after_a_visible_halt_marker_charges_it_once() {
+    let c = java("program(){turnoff();}");
+    for operations in [1, 2, 3] {
+        let b = Budget {
+            operations,
+            ..Budget::default()
+        };
+        for history in [0, 4] {
+            let mut d = c.session(world(), b, history);
+            assert!(d.step_forward());
+            assert_eq!(d.report().status, Status::Running);
+            assert_eq!(d.report().counters.internal_ops, 1);
+            d.resume();
+            assert_eq!(d.report(), &c.run(world(), b));
+            if history != 0 {
+                assert!(d.step_backward());
+                d.resume();
+                assert_eq!(d.report(), &c.run(world(), b));
+            }
+        }
+    }
+}
+
+#[test]
+fn indexed_symbols_and_parameters_match_small_program_semantics() {
+    let helpers = (0..17)
+        .map(|i| format!("void func{i}(){{turnleft();}}"))
+        .collect::<String>();
+    let params = (0..17)
+        .map(|i| format!("p{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let args = (0..17).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let c = java(&format!(
+        "{helpers} int last({params}){{return p16;}} program(){{if(last({args})==16)func16();}}"
+    ));
+    let b = Budget {
+        arguments: 17,
+        ..Budget::default()
+    };
+    let r = c.run(world(), b);
+    assert_eq!(r.status, Status::Finished);
+    assert_eq!(r.counters.turns, 1);
+    exercise(&c, world(), b);
+}

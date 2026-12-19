@@ -15,12 +15,16 @@
 //!   `step_forward`, `step_backward`, `reset`, and world editing that invalidates
 //!   prior execution history.
 //!
+//! - [language] parses, verifies and runs ReKarel-style competition programs, including procedures,
+//!   typed functions, the source debugger and single-world XML input/output.
+//!
 //! Mission goal evaluation is intentionally separated into `karel-lessons`.
 
 #![forbid(unsafe_code)]
 
 pub mod ast;
 pub mod error;
+pub mod language;
 pub mod limits;
 pub mod session;
 pub mod validator;

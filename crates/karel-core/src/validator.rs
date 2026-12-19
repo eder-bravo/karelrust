@@ -50,11 +50,11 @@ pub struct ProgramStats {
 
 /// Index into a flat statement arena.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StmtIdx(pub(crate) usize);
+pub(crate) struct StmtIdx(pub(crate) u32);
 
 /// Index into a flat condition arena.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CondIdx(pub(crate) usize);
+pub(crate) struct CondIdx(pub(crate) u32);
 
 /// Flat statement node referencing children by arena indices.
 #[derive(Debug, Clone)]
@@ -76,8 +76,8 @@ pub(crate) enum FlatStmt {
     },
     Sequence {
         node_id: Option<NodeId>,
-        children_start: usize,
-        children_len: usize,
+        children_start: u32,
+        children_len: u32,
     },
     If {
         node_id: Option<NodeId>,
@@ -149,12 +149,14 @@ impl CompiledArena {
             FinishOr(CondIdx),
         }
 
-        let mut stack = vec![EvalFrame::Eval(root)];
+        // A single sensor needs no heap stack. Allocate only for compound conditions.
+        let mut frame = EvalFrame::Eval(root);
+        let mut stack = Vec::new();
         let mut last = false;
 
-        while let Some(frame) = stack.pop() {
+        loop {
             match frame {
-                EvalFrame::Eval(idx) => match self.conds[idx.0] {
+                EvalFrame::Eval(idx) => match self.conds[idx.0 as usize] {
                     FlatCond::FrontIsClear => last = world.is_front_clear(),
                     FlatCond::FrontIsBlocked => last = !world.is_front_clear(),
                     FlatCond::LeftIsClear => last = world.is_left_clear(),
@@ -200,9 +202,9 @@ impl CompiledArena {
                     }
                 }
             }
+            let Some(next) = stack.pop() else { return last };
+            frame = next;
         }
-
-        last
     }
 
     /// Reconstructs the [`Cond`] AST for diagnostic/UI events (depth is bounded).
@@ -219,7 +221,7 @@ impl CompiledArena {
 
         while let Some(item) = work.pop() {
             match item {
-                Build::Visit(idx) => match self.conds[idx.0] {
+                Build::Visit(idx) => match self.conds[idx.0 as usize] {
                     FlatCond::FrontIsClear => out.push(Cond::FrontIsClear),
                     FlatCond::FrontIsBlocked => out.push(Cond::FrontIsBlocked),
                     FlatCond::LeftIsClear => out.push(Cond::LeftIsClear),
@@ -346,6 +348,7 @@ pub fn validate_program(
         WhileBody(StmtIdx),
     }
 
+    check_index(program.body.len(), None)?;
     let mut root_children = vec![StmtIdx(0); program.body.len()];
     let mut stack: Vec<StmtTask<'_>> = Vec::new();
     for (i, stmt) in program.body.iter().enumerate().rev() {
@@ -356,38 +359,40 @@ pub fn validate_program(
         });
     }
 
-    let assign_slot =
-        |arena: &mut CompiledArena, root_children: &mut [StmtIdx], slot: StmtSlot, idx: StmtIdx| {
-            match slot {
-                StmtSlot::Root(i) => root_children[i] = idx,
-                StmtSlot::SeqChild(pos) => arena.seq_children[pos] = idx,
-                StmtSlot::IfThen(parent) => {
-                    if let FlatStmt::If { then_branch, .. } = &mut arena.stmts[parent.0] {
-                        *then_branch = idx;
-                    }
-                }
-                StmtSlot::IfElseThen(parent) => {
-                    if let FlatStmt::IfElse { then_branch, .. } = &mut arena.stmts[parent.0] {
-                        *then_branch = idx;
-                    }
-                }
-                StmtSlot::IfElseElse(parent) => {
-                    if let FlatStmt::IfElse { else_branch, .. } = &mut arena.stmts[parent.0] {
-                        *else_branch = idx;
-                    }
-                }
-                StmtSlot::RepeatBody(parent) => {
-                    if let FlatStmt::Repeat { body, .. } = &mut arena.stmts[parent.0] {
-                        *body = idx;
-                    }
-                }
-                StmtSlot::WhileBody(parent) => {
-                    if let FlatStmt::While { body, .. } = &mut arena.stmts[parent.0] {
-                        *body = idx;
-                    }
+    let assign_slot = |arena: &mut CompiledArena,
+                       root_children: &mut [StmtIdx],
+                       slot: StmtSlot,
+                       idx: StmtIdx| {
+        match slot {
+            StmtSlot::Root(i) => root_children[i] = idx,
+            StmtSlot::SeqChild(pos) => arena.seq_children[pos] = idx,
+            StmtSlot::IfThen(parent) => {
+                if let FlatStmt::If { then_branch, .. } = &mut arena.stmts[parent.0 as usize] {
+                    *then_branch = idx;
                 }
             }
-        };
+            StmtSlot::IfElseThen(parent) => {
+                if let FlatStmt::IfElse { then_branch, .. } = &mut arena.stmts[parent.0 as usize] {
+                    *then_branch = idx;
+                }
+            }
+            StmtSlot::IfElseElse(parent) => {
+                if let FlatStmt::IfElse { else_branch, .. } = &mut arena.stmts[parent.0 as usize] {
+                    *else_branch = idx;
+                }
+            }
+            StmtSlot::RepeatBody(parent) => {
+                if let FlatStmt::Repeat { body, .. } = &mut arena.stmts[parent.0 as usize] {
+                    *body = idx;
+                }
+            }
+            StmtSlot::WhileBody(parent) => {
+                if let FlatStmt::While { body, .. } = &mut arena.stmts[parent.0 as usize] {
+                    *body = idx;
+                }
+            }
+        }
+    };
 
     while let Some(StmtTask { stmt, depth, slot }) = stack.pop() {
         let node_id = stmt.node_id();
@@ -415,7 +420,7 @@ pub fn validate_program(
             return Err(ValidationError::DuplicateNodeId { node_id: id });
         }
 
-        let idx = StmtIdx(arena.stmts.len());
+        let idx = StmtIdx(check_index(arena.stmts.len(), node_id)?);
         match stmt {
             Stmt::Move { node_id } => {
                 arena.stmts.push(FlatStmt::Move { node_id: *node_id });
@@ -435,11 +440,12 @@ pub fn validate_program(
             Stmt::Sequence { node_id, body } => {
                 let start = arena.seq_children.len();
                 let len = body.len();
+                check_index(start.saturating_add(len), *node_id)?;
                 arena.seq_children.resize(start + len, StmtIdx(0));
                 arena.stmts.push(FlatStmt::Sequence {
                     node_id: *node_id,
-                    children_start: start,
-                    children_len: len,
+                    children_start: start as u32,
+                    children_len: len as u32,
                 });
                 for (offset, child) in body.iter().enumerate().rev() {
                     stack.push(StmtTask {
@@ -598,7 +604,7 @@ fn compile_cond(
             *max_seen = depth;
         }
 
-        let idx = CondIdx(arena.conds.len());
+        let idx = CondIdx(check_index(arena.conds.len(), node_id)?);
         match cond {
             Cond::FrontIsClear => arena.conds.push(FlatCond::FrontIsClear),
             Cond::FrontIsBlocked => arena.conds.push(FlatCond::FrontIsBlocked),
@@ -637,15 +643,15 @@ fn compile_cond(
         match slot {
             CondSlot::Root => root_idx = idx,
             CondSlot::NotInner(parent) => {
-                if let FlatCond::Not(inner) = &mut arena.conds[parent.0] {
+                if let FlatCond::Not(inner) = &mut arena.conds[parent.0 as usize] {
                     *inner = idx;
                 }
             }
-            CondSlot::BinLeft(parent) => match &mut arena.conds[parent.0] {
+            CondSlot::BinLeft(parent) => match &mut arena.conds[parent.0 as usize] {
                 FlatCond::And(left, _) | FlatCond::Or(left, _) => *left = idx,
                 _ => {}
             },
-            CondSlot::BinRight(parent) => match &mut arena.conds[parent.0] {
+            CondSlot::BinRight(parent) => match &mut arena.conds[parent.0 as usize] {
                 FlatCond::And(_, right) | FlatCond::Or(_, right) => *right = idx,
                 _ => {}
             },
@@ -653,4 +659,12 @@ fn compile_cond(
     }
 
     Ok(root_idx)
+}
+
+fn check_index(nodes: usize, node_id: Option<NodeId>) -> Result<u32, ValidationError> {
+    u32::try_from(nodes).map_err(|_| ValidationError::ProgramTooLarge {
+        nodes,
+        max: u32::MAX as usize,
+        node_id,
+    })
 }

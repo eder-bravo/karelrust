@@ -39,7 +39,12 @@ pub fn route_replay(
     let mut session = Session::new(
         route.program.clone(),
         route.initial_world.clone(),
-        Limits::classroom_v1(),
+        // The UI rewinds through the returned frames, so a second history of
+        // complete VM states would be discarded without ever being read.
+        Limits {
+            max_history_entries: 0,
+            ..Limits::classroom_v1()
+        },
     );
     let mut frames = Vec::new();
     let mut action = "Inicio";

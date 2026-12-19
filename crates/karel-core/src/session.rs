@@ -5,9 +5,9 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, StopReason};
-use crate::limits::Limits;
-use crate::validator::ValidatedProgram;
-use crate::vm::{StepEvent, VmState, VmStatus, transition_one};
+use crate::limits::{Counters, Limits};
+use crate::validator::{FlatStmt, ValidatedProgram};
+use crate::vm::{Frame, StepEvent, VmState, VmStatus, transition_one};
 use crate::world::{BeeperCount, Coord, Direction, World};
 
 /// Declarative edit applied to a session's starting world.
@@ -30,6 +30,20 @@ pub enum WorldEdit {
     ReplaceWorld(World),
 }
 
+// Only the suffix touched by a visible step needs to be restored. Frames
+// are logged top first, so unwinding simply pops them back onto the stack.
+#[derive(Debug, Clone)]
+struct Undo {
+    counters: Counters,
+    event: Option<StepEvent>,
+    len: usize,
+    untouched: usize,
+    pos: Coord,
+    dir: Direction,
+    bag: BeeperCount,
+    cell: Option<BeeperCount>,
+}
+
 /// Interactive Karel execution session backed by `transition_one`.
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -37,7 +51,8 @@ pub struct Session {
     initial_world: World,
     limits: Limits,
     state: VmState,
-    history: VecDeque<VmState>,
+    history: VecDeque<Undo>,
+    frames: VecDeque<Frame>,
     world_revision: u64,
 }
 
@@ -51,6 +66,7 @@ impl Session {
             limits,
             state,
             history: VecDeque::new(),
+            frames: VecDeque::new(),
             world_revision: 0,
         }
     }
@@ -92,7 +108,7 @@ impl Session {
 
     /// Advances the session by one visible pedagogical step (or until termination).
     ///
-    /// Saves a pre-step snapshot inside the bounded history buffer so stepping back
+    /// When history is enabled, saves a pre-step snapshot so stepping back
     /// after an action, error, or budget hit restores the exact prior state and
     /// counters.
     pub fn step_forward(&mut self) -> Result<StepEvent, CoreError> {
@@ -102,9 +118,27 @@ impl Session {
             });
         }
 
-        let snapshot = self.state.clone();
+        self.begin_step();
         let event = loop {
-            if let Some(ev) = transition_one(&self.program, &mut self.state, &self.limits) {
+            if let Some(u) = self.history.back_mut() {
+                let frames = &self.state.frames;
+                let mut keep = frames.len().saturating_sub(1);
+                if let Some(Frame::Exec { stmt }) = frames.last() {
+                    match self.program.arena().stmts[*stmt as usize] {
+                        FlatStmt::TurnOff { .. } => keep = 0,
+                        FlatStmt::PutBeeper { .. } | FlatStmt::PickBeeper { .. } => {
+                            u.cell = Some(self.state.world.beepers_at_karel())
+                        }
+                        _ => {}
+                    }
+                }
+                if keep < u.untouched {
+                    self.frames
+                        .extend(frames[keep..u.untouched].iter().rev().copied());
+                    u.untouched = keep;
+                }
+            }
+            if let Some(ev) = transition_one::<true>(&self.program, &mut self.state, &self.limits) {
                 break ev;
             }
             if self.state.is_finished() {
@@ -120,7 +154,7 @@ impl Session {
             }
         };
 
-        self.push_history(snapshot);
+        self.state.last_event = Some(event.clone());
         Ok(event)
     }
 
@@ -131,13 +165,28 @@ impl Session {
             .history
             .pop_back()
             .ok_or(CoreError::NoHistoryToStepBack)?;
-        self.state = prev;
+        let state = &mut self.state;
+        state.frames.truncate(prev.untouched);
+        for _ in prev.untouched..prev.len {
+            state
+                .frames
+                .push(self.frames.pop_back().expect("recorded frame"));
+        }
+        state.status = VmStatus::Running;
+        state.counters = prev.counters;
+        state.last_event = prev.event;
+        state.world.set_karel(prev.pos, prev.dir)?;
+        state.world.set_bag(prev.bag);
+        if let Some(cell) = prev.cell {
+            state.world.set_beepers(prev.pos, cell)?;
+        }
         Ok(&self.state)
     }
 
     /// Resets execution to the current `initial_world` and clears execution history.
     pub fn reset(&mut self) {
         self.history.clear();
+        self.frames.clear();
         self.state = VmState::new(&self.program, self.initial_world.clone());
     }
 
@@ -174,14 +223,25 @@ impl Session {
         Ok(())
     }
 
-    fn push_history(&mut self, snapshot: VmState) {
+    fn begin_step(&mut self) {
         let max = self.limits.max_history_entries;
         if max == 0 {
             return;
         }
         if self.history.len() == max {
-            let _ = self.history.pop_front();
+            let old = self.history.pop_front().unwrap();
+            self.frames.drain(..old.len - old.untouched);
         }
-        self.history.push_back(snapshot);
+        let s = &mut self.state;
+        self.history.push_back(Undo {
+            counters: s.counters,
+            event: s.last_event.take(),
+            len: s.frames.len(),
+            untouched: s.frames.len(),
+            pos: s.world.karel_pos(),
+            dir: s.world.karel_dir(),
+            bag: s.world.karel_bag(),
+            cell: None,
+        });
     }
 }

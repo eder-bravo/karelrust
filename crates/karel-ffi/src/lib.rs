@@ -8,7 +8,9 @@
 
 mod convert;
 mod faro;
+mod language;
 pub use faro::*;
+pub use language::{KarelCode, KarelDebugger, SourceError, SourceFormat};
 mod types;
 
 use std::sync::{Arc, Mutex, MutexGuard};
