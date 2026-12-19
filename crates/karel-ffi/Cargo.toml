@@ -1,0 +1,12 @@
+[package]
+name = "karel-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+karel-core.workspace = true
+karel-lessons.workspace = true
+thiserror.workspace = true

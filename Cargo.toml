@@ -1,0 +1,23 @@
+[workspace]
+members = [
+    "crates/karel-core",
+    "crates/karel-lessons",
+    "crates/karel-cli",
+    "crates/karel-ffi",
+]
+exclude = ["apps"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+clap = { version = "4.6", features = ["derive"] }
+uniffi = "0.33"
+
+karel-core = { path = "crates/karel-core" }
+karel-lessons = { path = "crates/karel-lessons" }

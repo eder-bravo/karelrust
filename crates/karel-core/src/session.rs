@@ -1,0 +1,186 @@
+//! Reproducible interactive session with bounded backward history and safe world edits.
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{CoreError, StopReason};
+use crate::limits::Limits;
+use crate::validator::ValidatedProgram;
+use crate::vm::{StepEvent, VmState, VmStatus, transition_one};
+use crate::world::{BeeperCount, Coord, Direction, World};
+
+/// Declarative edit applied to a session's starting world.
+///
+/// Any successful edit invalidates prior execution history and resets the
+/// session to the edited world.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorldEdit {
+    /// Sets exact beeper count on a cell.
+    SetBeepers { coord: Coord, count: BeeperCount },
+    /// Adds a bilateral internal wall between `from` and its neighbor in `direction`.
+    AddWall { from: Coord, direction: Direction },
+    /// Removes a bilateral internal wall between `from` and its neighbor in `direction`.
+    RemoveWall { from: Coord, direction: Direction },
+    /// Repositions and reorients Karel.
+    SetKarel { pos: Coord, direction: Direction },
+    /// Updates Karel's beeper bag count.
+    SetBag { bag: BeeperCount },
+    /// Replaces the entire starting world.
+    ReplaceWorld(World),
+}
+
+/// Interactive Karel execution session backed by [`transition_one`].
+#[derive(Debug, Clone)]
+pub struct Session {
+    program: ValidatedProgram,
+    initial_world: World,
+    limits: Limits,
+    state: VmState,
+    history: VecDeque<VmState>,
+    world_revision: u64,
+}
+
+impl Session {
+    /// Creates a new reproducible session ready to step from `initial_world`.
+    pub fn new(program: ValidatedProgram, initial_world: World, limits: Limits) -> Self {
+        let state = VmState::new(&program, initial_world.clone());
+        Self {
+            program,
+            initial_world,
+            limits,
+            state,
+            history: VecDeque::new(),
+            world_revision: 0,
+        }
+    }
+
+    /// Returns the current VM state (world, counters, status, last event).
+    pub const fn state(&self) -> &VmState {
+        &self.state
+    }
+
+    /// Returns the most recent visible [`StepEvent`], if any.
+    pub const fn last_event(&self) -> Option<&StepEvent> {
+        self.state.last_event()
+    }
+
+    /// Returns the configured execution limits.
+    pub const fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    /// Returns the number of reversible snapshots currently stored in history.
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// Returns `true` if [`Session::step_backward`] can restore an earlier snapshot.
+    pub fn can_step_backward(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    /// Monotonic counter incremented whenever [`Session::edit_world`] succeeds.
+    pub const fn world_revision(&self) -> u64 {
+        self.world_revision
+    }
+
+    /// Returns the current starting world (reflecting any applied edits).
+    pub const fn initial_world(&self) -> &World {
+        &self.initial_world
+    }
+
+    /// Advances the session by one visible pedagogical step (or until termination).
+    ///
+    /// Saves a pre-step snapshot inside the bounded history buffer so stepping back
+    /// after an action, error, or budget hit restores the exact prior state and
+    /// counters.
+    pub fn step_forward(&mut self) -> Result<StepEvent, CoreError> {
+        if let VmStatus::Finished(stop_reason) = &self.state.status {
+            return Err(CoreError::SessionFinished {
+                stop_reason: stop_reason.clone(),
+            });
+        }
+
+        let snapshot = self.state.clone();
+        let event = loop {
+            if let Some(ev) = transition_one(&self.program, &mut self.state, &self.limits) {
+                break ev;
+            }
+            if self.state.is_finished() {
+                break StepEvent::Halted {
+                    reason: match &self.state.status {
+                        VmStatus::Finished(reason) => reason.clone(),
+                        VmStatus::Running => StopReason::HaltedNormally,
+                    },
+                    node_id: None,
+                    position: self.state.world.karel_pos(),
+                    direction: self.state.world.karel_dir(),
+                };
+            }
+        };
+
+        self.push_history(snapshot);
+        Ok(event)
+    }
+
+    /// Restores the immediately preceding VM snapshot, including exact world,
+    /// stack frames, counters, status, and last event.
+    pub fn step_backward(&mut self) -> Result<&VmState, CoreError> {
+        let prev = self
+            .history
+            .pop_back()
+            .ok_or(CoreError::NoHistoryToStepBack)?;
+        self.state = prev;
+        Ok(&self.state)
+    }
+
+    /// Resets execution to the current `initial_world` and clears execution history.
+    pub fn reset(&mut self) {
+        self.history.clear();
+        self.state = VmState::new(&self.program, self.initial_world.clone());
+    }
+
+    /// Applies an edit to the starting world and invalidates prior execution history.
+    ///
+    /// If validation of the edit fails, neither the world nor the execution history
+    /// is modified.
+    pub fn edit_world(&mut self, edit: WorldEdit) -> Result<(), CoreError> {
+        let mut candidate = self.initial_world.clone();
+        match edit {
+            WorldEdit::SetBeepers { coord, count } => {
+                candidate.set_beepers(coord, count)?;
+            }
+            WorldEdit::AddWall { from, direction } => {
+                candidate.add_wall(from, direction)?;
+            }
+            WorldEdit::RemoveWall { from, direction } => {
+                let _ = candidate.remove_wall(from, direction)?;
+            }
+            WorldEdit::SetKarel { pos, direction } => {
+                candidate.set_karel(pos, direction)?;
+            }
+            WorldEdit::SetBag { bag } => {
+                candidate.set_bag(bag);
+            }
+            WorldEdit::ReplaceWorld(new_world) => {
+                candidate = new_world;
+            }
+        }
+        self.initial_world = candidate;
+        self.world_revision = self.world_revision.saturating_add(1);
+        self.reset();
+        Ok(())
+    }
+
+    fn push_history(&mut self, snapshot: VmState) {
+        let max = self.limits.max_history_entries;
+        if max == 0 {
+            return;
+        }
+        if self.history.len() == max {
+            let _ = self.history.pop_front();
+        }
+        self.history.push_back(snapshot);
+    }
+}

@@ -1,0 +1,15 @@
+# Build artifacts
+/target
+Cargo.lock.bak
+
+# OS metadata
+.DS_Store
+
+# Generated FFI bindings and native binaries
+/bindings
+*.dylib
+*.so
+*.dll
+*.a
+*.xcframework
+*.aar
