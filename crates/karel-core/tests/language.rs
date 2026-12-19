@@ -549,3 +549,92 @@ fn indexed_symbols_and_parameters_match_small_program_semantics() {
     assert_eq!(r.counters.turns, 1);
     exercise(&c, world(), b);
 }
+
+#[test]
+fn xml_escaping_control_whitespace_and_entities_round_trip() {
+    let mut c = xml::input(INPUT).unwrap();
+    c.world_name = "mundo & \"<>\t\n\r ñ".into();
+    c.program_name = "prog\t'1' & <ok>".into();
+    let rendered = c.to_xml();
+    assert_eq!(xml::input(&rendered).unwrap(), c);
+    assert_eq!(xml::input_strict(&rendered).unwrap(), c);
+
+    // Lowercase mundodeejecucion must still validate world_name parity.
+    assert!(
+        xml::input(&INPUT.replace(
+            r#"mundoDeEjecucion="pasillo""#,
+            r#"mundodeejecucion="otro""#
+        ))
+        .is_err()
+    );
+    // Reject DTD and oversized input (> 16 MiB).
+    assert!(xml::input(&format!("<!DOCTYPE ejecucion>{INPUT}")).is_err());
+    let huge = " ".repeat(16 * 1024 * 1024 + 1);
+    assert!(xml::input(&huge).is_err());
+}
+
+#[test]
+fn xml_output_large_worlds_version_mask_and_comment_split_text() {
+    let mut w = World::new(
+        10,
+        10,
+        Coord::new(1, 1),
+        Direction::East,
+        BeeperCount::Infinite,
+    )
+    .unwrap();
+    let mut cells = std::collections::BTreeSet::new();
+    // > 32 entries exercises the heap buffer path in Case::output.
+    for y in 1..=6 {
+        for x in 1..=7 {
+            cells.insert(Coord::new(x, y));
+            if (x + y) % 2 == 0 {
+                w.set_beepers(Coord::new(x, y), BeeperCount::Finite(70_000))
+                    .unwrap();
+            }
+        }
+    }
+    // Add a row with only zero-beeper selected cells; it must not emit <linea>.
+    cells.insert(Coord::new(1, 9));
+    cells.insert(Coord::new(2, 9));
+    // Add an infinite pile to verify 65535 encoding.
+    w.set_beepers(Coord::new(1, 8), BeeperCount::Infinite)
+        .unwrap();
+    cells.insert(Coord::new(1, 8));
+
+    let code = compile(
+        "import rekarel.*; class program{program(){snapshot();turnoff();}}",
+        Dialect::Java,
+    )
+    .unwrap();
+    let report = code.run(w.clone(), Budget::default());
+
+    for (version, expected_finite) in [("1.0", 70_000 & 65535), ("1.1", 70_000)] {
+        for mode in ["UNIVERSO", "MUNDO"] {
+            let mut dumps = std::collections::BTreeSet::new();
+            dumps.insert(mode.into());
+            dumps.insert("POSICION".into());
+            dumps.insert("MOCHILA".into());
+            let case = xml::Case {
+                world: w.clone(),
+                budget: Budget::default(),
+                world_name: "w".into(),
+                program_name: "p".into(),
+                version: version.into(),
+                dumps,
+                cells: cells.clone(),
+            };
+            let out = case.output(&report).unwrap();
+            assert!(out.contains(&format!("{expected_finite} ")));
+            assert!(out.contains(r#"<linea fila="8" compresionDeCeros="true">(1) 65535 </linea>"#));
+            assert!(!out.contains(r#"fila="9""#));
+            assert!(out.contains(r#"<snapshots><snapshot id="0">"#));
+            assert!(case.matches(&report, &out).unwrap());
+        }
+    }
+
+    // parse_output must combine text chunks split by XML comments and sort equal-attr siblings.
+    let a = r#"<resultados><mundos><mundo nombre="w"><linea fila="1" compresionDeCeros="true">(1) <!-- mid --> 3 1<!-- join -->2 </linea></mundo></mundos><programas><programa nombre="p" resultadoEjecucion="FIN PROGRAMA"><nota>b</nota><nota>a</nota></programa></programas></resultados>"#;
+    let b = r#"<resultados><mundos><mundo nombre="w"><linea fila="1" compresionDeCeros="true">(1) 3 12</linea></mundo></mundos><programas><programa nombre="p" resultadoEjecucion="FIN PROGRAMA"><nota>a</nota><nota>b</nota></programa></programas></resultados>"#;
+    assert_eq!(xml::parse_output(a).unwrap(), xml::parse_output(b).unwrap());
+}
