@@ -1,4 +1,18 @@
-# karelrust
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/brand/karelrust-header-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="design/brand/karelrust-header.svg">
+    <img alt="KarelRust — Motor de Karel en Rust" src="design/brand/karelrust-header.svg" width="520">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="#cómo-correrlo">Cómo correrlo</a> |
+  <a href="docs/motor-competencia.md">Motor de competencia</a> |
+  <a href="apps/README.md">Apps nativas</a> |
+  <a href="docs/ffi-contract.md">Contrato FFI</a> |
+  <a href="docs/motor-optimizacion.csv">Benchmarks</a>
+</p>
 
 Un motor de Karel escrito en Rust, sin `unsafe`, pensado para cerrar la brecha entre **aprender a razonar en el aula** y **competir en serio**.
 
