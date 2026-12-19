@@ -1,0 +1,50 @@
+[package]
+name = "karel-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+karel-core = { path = "../crates/karel-core" }
+serde_json = "1"
+
+[workspace]
+
+[lib]
+path = "../crates/karel-core/tests/support/mod.rs"
+
+[profile.release]
+overflow-checks = true
+debug-assertions = true
+
+[[bin]]
+name = "source"
+path = "fuzz_targets/source.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml"
+path = "fuzz_targets/xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json"
+path = "fuzz_targets/json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vm"
+path = "fuzz_targets/vm.rs"
+test = false
+doc = false
+bench = false

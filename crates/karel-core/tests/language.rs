@@ -699,7 +699,14 @@ fn pascal_to_java_parenthesizes_zero_arg_functions_without_touching_params_or_gl
         rendered_java.contains("iterate (paso())"),
         "{rendered_java}"
     );
-    assert!(rendered_java.contains("return paso;"), "{rendered_java}");
+    assert!(
+        rendered_java.contains("eco(karel_arg_0)"),
+        "{rendered_java}"
+    );
+    assert!(
+        rendered_java.contains("return karel_arg_0;"),
+        "{rendered_java}"
+    );
     assert!(!rendered_java.contains("return paso()"), "{rendered_java}");
     assert!(
         rendered_java.contains("iterate (currentRow)"),
@@ -756,4 +763,164 @@ fn debugger_replace_world_op_count_and_early_return_rewind() {
     d.breakpoints().clear();
     d.resume();
     assert_eq!(d.report(), &c.run(other, Budget::default()));
+}
+
+#[test]
+fn breakpoints_pause_before_first_statement_and_not_inside_returns() {
+    let c = java("void f(){\nturnleft();\nreturn;\n}\nprogram(){\nf();\nturnoff();\n}");
+    let mut d = c.session(world(), Budget::default(), 16);
+    d.breakpoints().extend([3, 6, 7]);
+    for _ in 0..2 {
+        d.reset();
+        d.resume();
+        assert_eq!(d.line(), Some(6));
+        assert_eq!(d.report().counters.internal_ops, 0);
+        assert!(!d.step_backward());
+        d.resume();
+        assert_eq!(d.line(), Some(3));
+        assert_eq!(d.report().counters.turns, 1);
+        d.resume();
+        assert_eq!(d.line(), Some(7));
+        d.resume();
+        assert_eq!(d.report(), &c.run(world(), Budget::default()));
+    }
+}
+#[test]
+fn breakpoints_revisit_loop_body_and_survive_rewind() {
+    let c = java("program(){iterate(3){\nturnleft();\n}turnoff();}");
+    let mut d = c.session(world(), Budget::default(), 16);
+    d.breakpoints().insert(2);
+    for turns in 0..3 {
+        d.resume();
+        assert_eq!(d.line(), Some(2));
+        assert_eq!(d.report().counters.turns, turns);
+    }
+    d.resume();
+    assert_eq!(d.report(), &c.run(world(), Budget::default()));
+    assert!(d.step_backward());
+    d.resume();
+    assert_eq!(d.report(), &c.run(world(), Budget::default()));
+}
+
+#[test]
+fn formatting_braces_does_not_double_nesting_depth() {
+    let src = format!(
+        "class program{{program(){{{}move();}}}}",
+        "if(frontIsClear())".repeat(40)
+    );
+    let m = parse(&src, Dialect::Java).unwrap();
+    for dialect in [Dialect::Java, Dialect::Pascal] {
+        let text = format_source(&m, dialect).unwrap();
+        let r = compile(&text, dialect)
+            .unwrap()
+            .run(world(), Budget::default());
+        assert_eq!(r.counters.moves, 1);
+    }
+    let deep = format!(
+        "class program{{program(){{{}move();{}}}}}",
+        "{".repeat(80),
+        "}".repeat(80)
+    );
+    assert!(parse(&deep, Dialect::Java).is_err());
+}
+#[test]
+fn prototypes_are_checked_by_name_type_and_arity() {
+    let src = "iniciar-programa
+        define-prototipo-calculo pasos(n);
+        define-prototipo-instruccion andar;
+        define-nueva-instruccion andar como inicio repetir pasos(2) veces avanza; fin;
+        define-calculo pasos(n) como inicio regresa n; fin;
+        inicia-ejecucion andar; termina-ejecucion finalizar-programa";
+    assert_eq!(
+        compile(src, Dialect::Pascal)
+            .unwrap()
+            .run(world(), Budget::default())
+            .counters
+            .moves,
+        2
+    );
+    for bad in [
+        "calculo pasos",
+        "condicion pasos(n)",
+        "calculo distancia(n)",
+    ] {
+        let src = src.replace("prototipo-calculo pasos(n)", &format!("prototipo-{bad}"));
+        assert_eq!(parse(&src, Dialect::Pascal).unwrap_err().line, 2);
+    }
+}
+
+#[test]
+fn translated_calls_stay_distinct_from_parameters_and_generated_names() {
+    let src = "class program { int n(){return 3;} int karel_arg_0(){return 1;} int f(n){if(iszero(n))return n();else return n;} program(){iterate(f(0))move();iterate(f(2))turnleft();}}";
+    let m = parse(src, Dialect::Java).unwrap();
+    for dialect in [Dialect::Pascal, Dialect::Java] {
+        let out = format_source(&m, dialect).unwrap();
+        assert!(out.contains("f(karel_arg_1)"), "{out}");
+        let r = compile(&out, dialect)
+            .unwrap()
+            .run(world(), Budget::default());
+        assert_eq!(r.counters.moves, 3, "{out}");
+        assert_eq!(r.counters.turns, 2, "{out}");
+    }
+}
+#[test]
+fn translation_of_nested_negations_and_global_values_round_trips() {
+    let src = format!(
+        "import rekarel.globals; class program {{program(){{if({}true())iterate(currentColumn())turnleft();}}}}",
+        "!".repeat(40)
+    );
+    let m = parse(&src, Dialect::Java).unwrap();
+    for dialect in [Dialect::Pascal, Dialect::Java] {
+        let out = format_source(&m, dialect).unwrap();
+        assert!(!out.contains("true()") && !out.contains("currentColumn()"));
+        let r = compile(&out, dialect)
+            .unwrap()
+            .run(world(), Budget::default());
+        assert_eq!(r.counters.turns, 1);
+    }
+}
+
+#[test]
+fn limited_rotation_prefix_preserves_fault_line_and_every_retained_state() {
+    let c = java(
+        "program(){\nmove();\niterate(999999999){\nturnleft();\nturnleft();\nturnleft();\n}\nturnoff();}",
+    );
+    for n in 35..56 {
+        for budget in [
+            Budget {
+                instructions: n,
+                ..Budget::default()
+            },
+            Budget {
+                operations: n,
+                ..Budget::default()
+            },
+            Budget {
+                turns: n,
+                ..Budget::default()
+            },
+            Budget {
+                turns: n,
+                operations: 2 * n + 18,
+                instructions: n + 10,
+                ..Budget::default()
+            },
+        ] {
+            let mut manual = c.session(world(), budget, 7);
+            while manual.step_forward() {}
+            let mut resumed = c.session(world(), budget, 7);
+            resumed.resume();
+            assert_eq!(manual.report(), &c.run(world(), budget));
+            assert!(matches!(manual.report().status, Status::Failed(_)));
+            for _ in 0..7 {
+                assert_eq!(resumed.report(), manual.report());
+                assert_eq!(resumed.line(), manual.line());
+                assert!(resumed.step_backward() && manual.step_backward());
+            }
+            assert_eq!(resumed.report(), manual.report());
+            assert!(!resumed.step_backward());
+            resumed.resume();
+            assert_eq!(resumed.report(), &c.run(world(), budget));
+        }
+    }
 }

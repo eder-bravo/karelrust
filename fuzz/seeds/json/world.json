@@ -1,0 +1,1 @@
+{"width":3,"height":4,"karel_pos":{"x":1,"y":2},"karel_dir":"South","karel_bag":"Infinite","beepers":[{"coord":{"x":2,"y":4},"count":{"Finite":3}}],"walls":[{"coord":{"x":1,"y":1},"side":"North"}]}

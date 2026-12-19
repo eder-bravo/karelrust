@@ -103,21 +103,38 @@ fn rotate_batch(
     w: &mut World,
     c: &mut Counters,
     b: &Budget,
-    times: u64,
-    remaining: u64,
+    remaining: &mut i32,
     rotations: u16,
+    keep: usize,
 ) -> bool {
-    // Charge a complete rotation loop or leave the scalar path responsible
-    // for the exact failing instruction. Never jump across a limit.
-    let turns = times * u64::from(rotations);
-    let instructions = turns + 2 * times;
-    let ops = 2 * (turns + times);
-    if remaining * u64::from(rotations) > b.turns - c.turns
-        || remaining * (u64::from(rotations) + 2) > b.instructions - c.language_instructions
-        || 2 * remaining * (u64::from(rotations) + 1) > b.operations - c.internal_ops
+    // One complete iteration spans the turns, Next, and Count. In batch
+    // mode we start just after Count, in the debugger just before it.
+    // Only charge whole iterations. The interpreter handles the first
+    // partial iteration, preserving fault ordering, line and world.
+    let k = u64::from(rotations);
+    let mut times = *remaining as u64;
+    let turns_left = b.turns - c.turns;
+    let instructions_left = b.instructions - c.language_instructions;
+    let ops_left = b.operations - c.internal_ops;
+    if times * k > turns_left
+        || times * (k + 2) > instructions_left
+        || times * (2 * k + 2) > ops_left
     {
+        times = times
+            .min(turns_left / k)
+            .min(instructions_left / (k + 2))
+            .min(ops_left / (2 * k + 2));
+    }
+    // Every iteration left in the debugger must also fit before the
+    // first budget fault, so skipped steps really will be evicted.
+    times = times.saturating_sub(keep as u64);
+    if times == 0 {
         return false;
     }
+    *remaining -= times as i32;
+    let turns = times * k;
+    let instructions = turns + 2 * times;
+    let ops = 2 * (turns + times);
     c.turns += turns;
     c.language_instructions += instructions;
     c.internal_ops += ops;
@@ -473,14 +490,13 @@ impl State {
                 Op::Count => {
                     c.language_instructions += 1;
                     let n = v.last_mut().unwrap();
-                    if *n <= 0 {
-                        self.pc = ins.arg as usize
-                    } else if !STEP
-                        && ins.extra != 0
-                        && *n != INF
-                        && rotate_batch(w, c, b, *n as u64, *n as u64, ins.extra)
+                    if *n <= 0
+                        || (!STEP
+                            && ins.extra != 0
+                            && *n != INF
+                            && rotate_batch(w, c, b, n, ins.extra, 0)
+                            && *n == 0)
                     {
-                        *n = 0;
                         self.pc = ins.arg as usize
                     }
                 }
@@ -569,6 +585,7 @@ impl Code {
             budget,
             history,
             points: BTreeSet::new(),
+            paused: false,
             journal: Journal::default(),
         }
     }
@@ -587,6 +604,7 @@ pub struct Debugger {
     budget: Budget,
     history: usize,
     points: BTreeSet<u32>,
+    paused: bool,
     journal: Journal,
 }
 impl Debugger {
@@ -615,6 +633,7 @@ impl Debugger {
         })
     }
     pub fn reset(&mut self) {
+        self.paused = false;
         self.state = self.initial.clone();
         self.journal = Journal::default();
     }
@@ -626,6 +645,7 @@ impl Debugger {
         if self.report().status != Status::Running {
             return false;
         }
+        self.paused = false;
         let log = if self.history != 0 {
             self.journal.begin(&self.state, self.history);
             Some(&mut self.journal)
@@ -636,10 +656,25 @@ impl Debugger {
         true
     }
     pub fn step_backward(&mut self) -> bool {
-        self.journal.restore(&mut self.state)
+        let restored = self.journal.restore(&mut self.state);
+        if restored {
+            self.paused = false;
+        }
+        restored
+    }
+    // Only a source statement can hit a breakpoint. An implicit return,
+    // the continuation of an expression and a second marker on the same
+    // instruction are debugger steps, not fresh visits to that statement.
+    fn at_breakpoint(&self) -> bool {
+        !self.points.is_empty()
+            && self.report().status == Status::Running
+            && !self.state.after_marker
+            && self.code.0.ops[self.state.pc].start
+            && self.points.contains(&self.code.0.lines[self.state.pc])
     }
     fn until(&mut self, depth: usize) {
         while self.step_forward() {
+            self.paused = self.at_breakpoint();
             if self.state.calls.len() < depth
                 || (self.state.calls.len() == depth
                     && self
@@ -648,7 +683,7 @@ impl Debugger {
                         .ops
                         .get(self.state.pc)
                         .is_some_and(|i| i.boundary()))
-                || self.line().is_some_and(|l| self.points.contains(&l))
+                || self.paused
             {
                 break;
             }
@@ -675,17 +710,15 @@ impl Debugger {
         if *n <= 0 || *n == INF || *n as usize <= keep {
             return;
         }
-        let skip = *n as usize - keep;
         let r = &mut self.state.report;
         if rotate_batch(
             &mut r.world,
             &mut r.counters,
             &self.budget,
-            skip as u64,
-            *n as u64,
+            n,
             ins.extra,
+            keep,
         ) {
-            *n -= skip as i32;
             r.line = self.code.0.lines[self.state.pc];
         }
     }
@@ -704,9 +737,13 @@ impl Debugger {
             }
             return;
         }
-        while self.step_forward() {
-            if self.line().is_some_and(|l| self.points.contains(&l)) {
-                break;
+        loop {
+            if !self.paused && self.at_breakpoint() {
+                self.paused = true;
+                return;
+            }
+            if !self.step_forward() {
+                return;
             }
         }
     }

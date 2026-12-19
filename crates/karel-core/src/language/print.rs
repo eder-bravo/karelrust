@@ -68,12 +68,16 @@ struct Printer<'a> {
     s: String,
     java: bool,
     aliases: BTreeMap<String, String>,
-    zero_arg_fns: BTreeSet<&'a str>,
+    functions: BTreeMap<&'a str, usize>,
     params: &'a [String],
+    param_aliases: BTreeMap<&'a str, String>,
 }
 impl<'a> Printer<'a> {
-    fn is_zero_arg_call(&self, name: &str) -> bool {
-        self.java && !self.params.iter().any(|p| p == name) && self.zero_arg_fns.contains(name)
+    fn parameter(&self, name: &str) -> String {
+        self.param_aliases
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| self.name(name))
     }
     fn name(&self, x: &str) -> String {
         if self.java {
@@ -85,22 +89,45 @@ impl<'a> Printer<'a> {
         to_pascal(x).unwrap_or(x).to_owned()
     }
     fn expr(&self, e: &Expr) -> String {
+        self.expression(e, false)
+    }
+    fn expression(&self, e: &Expr, group_binary: bool) -> String {
         match e {
             Expr::Number(n) => n.to_string(),
             Expr::Name(name) => {
+                if self.params.contains(name) {
+                    return self.parameter(name);
+                }
                 let mut s = self.name(name);
-                if self.is_zero_arg_call(name) {
+                if self.java && self.functions.get(name.as_str()) == Some(&0) {
                     s.push_str("()");
                 }
                 s
             }
             Expr::Apply(name, args) => {
                 let op = self.name(name);
-                let values = args.iter().map(|e| self.expr(e)).collect::<Vec<_>>();
+                // Only operators need to group binary operands. Parentheses around
+                // a whole expression would consume an extra parser depth level.
+                let group = matches!(name.as_str(), "!" | "==" | "&&" | "||" | "<" | "<=");
+                let values = args
+                    .iter()
+                    .map(|e| self.expression(e, group))
+                    .collect::<Vec<_>>();
                 match (name.as_str(), values.as_slice()) {
-                    ("!", [a]) => format!("{op} ({a})"),
-                    ("==" | "&&" | "||" | "<" | "<=", [a, b]) => format!("({a} {op} {b})"),
-                    (_, []) if !self.java => op,
+                    ("!", [a]) => format!("{op} {a}"),
+                    ("==" | "&&" | "||" | "<" | "<=", [a, b]) => {
+                        if group_binary {
+                            format!("({a} {op} {b})")
+                        } else {
+                            format!("{a} {op} {b}")
+                        }
+                    }
+                    (_, [])
+                        if !self.java
+                            || keyword_id(name).is_some_and(|i| (18..=23).contains(&i)) =>
+                    {
+                        op
+                    }
                     _ => format!("{}({})", op, values.join(", ")),
                 }
             }
@@ -109,12 +136,15 @@ impl<'a> Printer<'a> {
     fn line(&mut self, level: usize, text: &str) {
         let _ = writeln!(self.s, "{:width$}{text}", "", width = 4 * level);
     }
-    fn block(&mut self, body: &Block, d: usize) {
+    fn block(&mut self, body: &[Statement], d: usize) {
         for st in body {
             match &st.kind {
-                Kind::If(e, yes, _) | Kind::While(e, yes) | Kind::Repeat(e, yes) => {
+                Kind::If(e, yes, _)
+                | Kind::IfEmptyElse(e, yes)
+                | Kind::While(e, yes)
+                | Kind::Repeat(e, yes) => {
                     let (name, link) = match st.kind {
-                        Kind::If(..) => ("if", "entonces"),
+                        Kind::If(..) | Kind::IfEmptyElse(..) => ("if", "entonces"),
                         Kind::While(..) => ("while", "hacer"),
                         _ => ("iterate", "veces"),
                     };
@@ -127,9 +157,7 @@ impl<'a> Printer<'a> {
                     };
                     self.line(d, &header);
                     self.block(yes, d + 1);
-                    if let Kind::If(_, _, other) = &st.kind
-                        && !other.is_empty()
-                    {
+                    if let Some(other) = st.kind.else_body() {
                         self.line(
                             d,
                             if self.java {
@@ -196,17 +224,44 @@ fn render(m: &Module, dialect: Dialect) -> String {
         s: String::new(),
         java,
         aliases: if java { BTreeMap::new() } else { aliases(m) },
-        zero_arg_fns: if java {
-            m.functions
-                .iter()
-                .filter(|f| f.params.is_empty())
-                .map(|f| f.name.as_str())
-                .collect()
-        } else {
-            BTreeSet::new()
-        },
+        functions: m
+            .functions
+            .iter()
+            .map(|f| (f.name.as_str(), f.params.len()))
+            .collect(),
         params: &[],
+        param_aliases: BTreeMap::new(),
     };
+    // ReKarel disallows a parameter with the name of a function. In
+    // Pascal, f() also renders as f, which could silently bind to a local.
+    // Reserve every rendered name before choosing a fresh parameter alias.
+    let mut conflicts = m
+        .functions
+        .iter()
+        .flat_map(|f| &f.params)
+        .filter(|name| p.functions.contains_key(name.as_str()))
+        .peekable();
+    if conflicts.peek().is_some() {
+        let mut used: BTreeSet<_> = m
+            .functions
+            .iter()
+            .flat_map(|f| std::iter::once(&f.name).chain(&f.params))
+            .map(|id| p.name(id).to_lowercase())
+            .collect();
+        let mut next = 0;
+        for id in conflicts {
+            if !p.param_aliases.contains_key(id.as_str()) {
+                loop {
+                    let alias = format!("karel_arg_{next}");
+                    next += 1;
+                    if used.insert(alias.clone()) {
+                        p.param_aliases.insert(id, alias);
+                        break;
+                    }
+                }
+            }
+        }
+    }
     if m.globals {
         p.line(
             0,
@@ -249,7 +304,7 @@ fn render(m: &Module, dialect: Dialect) -> String {
                 "({})",
                 f.params
                     .iter()
-                    .map(|id| p.name(id))
+                    .map(|id| p.parameter(id))
                     .collect::<Vec<_>>()
                     .join(", ")
             )

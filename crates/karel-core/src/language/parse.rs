@@ -222,7 +222,22 @@ impl<'a> Parser<'a> {
         }
         Ok(out)
     }
+    fn braced_body(&mut self, d: usize) -> Result<Option<Block>> {
+        if self.take(if self.java { "{" } else { "inicio" })? {
+            let body = self.block(if self.java { "}" } else { "fin" }, d)?;
+            if !self.java {
+                self.take(";")?;
+            }
+            return Ok(Some(body));
+        }
+        Ok(None)
+    }
     fn one(&mut self, d: usize) -> Result<Block> {
+        // A braced body already consumes a nesting level at the caller.
+        // Formatting a one-statement body with braces must not double it.
+        if let Some(body) = self.braced_body(d)? {
+            return Ok(body);
+        }
         let mut v = Vec::new();
         self.statement(d, &mut v)?;
         Ok(v)
@@ -232,11 +247,7 @@ impl<'a> Parser<'a> {
             return err(self.line(), "statement too deep");
         }
         let line = self.line();
-        if self.take(if self.java { "{" } else { "inicio" })? {
-            let body = self.block(if self.java { "}" } else { "fin" }, d + 1)?;
-            if !self.java {
-                self.take(";")?;
-            }
+        if let Some(body) = self.braced_body(d + 1)? {
             out.extend(body);
             return Ok(());
         }
@@ -259,15 +270,15 @@ impl<'a> Parser<'a> {
             match kw.as_ref() {
                 "while" => Kind::While(test, body),
                 "iterate" => Kind::Repeat(test, body),
-                _ => Kind::If(
-                    test,
-                    body,
-                    if self.take("else")? {
-                        self.one(d + 1)?
+                _ if self.take("else")? => {
+                    let other = self.one(d + 1)?;
+                    if other.is_empty() {
+                        Kind::IfEmptyElse(test, body)
                     } else {
-                        vec![]
-                    },
-                ),
+                        Kind::If(test, body, other)
+                    }
+                }
+                _ => Kind::If(test, body, vec![]),
             }
         } else {
             let simple = if self.take("break")? {
@@ -415,12 +426,16 @@ pub fn parse(source: &str, language: Dialect) -> Result<Module> {
     if !p.word().is_empty() {
         return err(p.line(), "trailing source");
     }
-    for (name, (arity, result, line)) in prototypes {
-        if !module
-            .functions
-            .iter()
-            .any(|f| f.name == name && f.params.len() == arity && f.result == result)
-        {
+    if !prototypes.is_empty() {
+        for f in &module.functions {
+            if let Some(&(arity, result, _)) = prototypes.get(&f.name)
+                && arity == f.params.len()
+                && result == f.result
+            {
+                prototypes.remove(&f.name);
+            }
+        }
+        if let Some((_, (_, _, line))) = prototypes.into_iter().next() {
             return err(line, "unmatched prototype");
         }
     }

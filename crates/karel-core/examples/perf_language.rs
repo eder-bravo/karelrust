@@ -126,6 +126,27 @@ fn main() {
             run_fast(&program, black_box(&w).clone(), &limits)
         });
     }
+    let limited = compile(
+        "class program{program(){iterate(999999999)turnleft();}}",
+        Dialect::Java,
+    )
+    .unwrap();
+    let budget = Budget {
+        instructions: 300_001,
+        ..b
+    };
+    let result = limited.run(w.clone(), budget);
+    assert_eq!(result.status, Status::Failed(Fault::Instructions));
+    assert_eq!(result.counters.turns, 100_000);
+    measure("turns_instruction_limit", 5, || {
+        limited.run(black_box(&w).clone(), budget)
+    });
+    measure("turns_limit_history", 2, || {
+        let mut session = limited.session(w.clone(), budget, 128);
+        session.resume();
+        assert_eq!(session.report(), &result);
+        session
+    });
     let mut dense = w;
     for x in 1..=100 {
         for y in 1..=100 {
@@ -156,6 +177,13 @@ fn main() {
             s
         });
     }
+    let json = serde_json::to_vec(&dense).unwrap();
+    measure("dense_json_write", 3, || {
+        serde_json::to_vec(black_box(&dense)).unwrap()
+    });
+    measure("dense_json_read", 2, || {
+        serde_json::from_slice::<World>(black_box(&json)).unwrap()
+    });
     let mut dense2 = dense.clone();
     measure("dense_pick_put", 20000, || {
         dense2.try_pick_beeper().unwrap();

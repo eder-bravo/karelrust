@@ -28,16 +28,20 @@ El comando `run` acepta archivos Pascal, Java de Karel y módulos JSON v1. Sin `
 
 ## Verificación
 
+Los [resultados de fuzzing y pruebas generativas](robustez-motor.md) complementan la batería fija. El generador detectó diferencias con ReKarel en el uso de `snapshot()` dentro de `iterate`. El motor conserva la semántica de observación sin alterar el contador del ciclo.
+
+El módulo JSON conserva la interpretación histórica de `If` con la tercera lista vacía. Para representar un `else` explícito sin sentencias se añadió `IfEmptyElse`. Los lectores anteriores que solo conozcan las variantes originales necesitan actualizarse para leer esa construcción.
+
 Se contrastó la salida de los programas de [ReKarel-TestSuite](https://github.com/kishtarn555/ReKarel-TestSuite) en la revisión `a028ee71e5b3c9c158104a8fcfa88afe6f660ed0`. Los archivos de terceros se descargan en `target`. El repositorio del proyecto solo incluye el ejemplo propio.
 
 | Comprobación | Resultado |
 | --- | ---: |
-| Pruebas de Rust en desarrollo y en release | 67 por configuración |
+| Pruebas de Rust en desarrollo y en release | 80 por configuración |
 | Soluciones Pascal originales | 134 de 134 |
 | Soluciones Java originales | 134 de 134 |
 | Errores de ejecución esperados en XML | 15 de 15 |
 | Traducciones entre los dos dialectos, contra las mismas salidas | 268 de 268 |
-| Comparaciones adicionales de salida XML y contador con @rekarel/core 3.1.0-beta.7 | 196 de 196 |
+| Comparaciones adicionales de salida XML y contador con @rekarel/core 3.1.0-beta.7 | 202 de 202 |
 | Ruta del faro, tres reglas en 19 683 mapas del perfil de aula | 59 049 de 59 049 |
 
 Los 283 casos originales también produjeron informes JSON idénticos entre el motor previo y el optimizado, incluidos el mundo, los contadores, la línea final, los máximos de pila y el estado de salida.
@@ -58,6 +62,28 @@ npm install --ignore-scripts --no-audit --no-fund --prefix target/rendimiento --
 node scripts/check-rekarel.cjs
 scripts/bench-engine.sh
 ```
+
+## Revisión del depurador y los límites
+
+Un punto de interrupción en la primera sentencia ahora detiene la ejecución antes de cobrar instrucciones. Al continuar, `resume` ejecuta la sentencia. Si un ciclo vuelve a visitarla, vuelve a detenerse. Las operaciones internas de retorno y la continuación de una expresión ya no producen pausas adicionales en esa línea.
+
+La traducción conserva la diferencia entre invocar una función sin argumentos y leer un parámetro del mismo nombre. El impresor asigna al parámetro un nombre libre como `karel_arg_1` cuando hace falta. También se probaron 40 condiciones anidadas y 40 negaciones consecutivas en ambos dialectos. Los bloques que agrega el impresor ya no duplican la profundidad de anidamiento.
+
+En el perfil de competencia, si una repetición de giros excede el presupuesto, el motor calcula cuántas vueltas completas caben y ejecuta paso a paso la parte donde se alcanza el límite. Si se guarda historial, conserva suficientes vueltas para restituir todos los pasos solicitados. Con puntos de interrupción activos se recorre el programa paso a paso.
+
+### Mediciones frente a `f8aa9fd`
+
+Comparamos dos ejecutables `release` en la misma Mac M4 Pro, alternando el orden durante 21 rondas. Usamos las mismas cargas en ambos ejecutables, incluidas las cuatro nuevas de `perf_language.rs`. La tabla presenta la mediana de 21 medianas por carga. Para Faro se agruparon las 441 muestras de ejecución. El [CSV de resultados](motor-revision.csv) recoge las 26 cargas en nanosegundos. `scripts/bench-engine.sh` ejecuta una ronda de la versión local.
+
+| Caso | Antes | Después |
+| --- | ---: | ---: |
+| Repetición de giros interrumpida por el límite | 548 283 ns | 41 ns |
+| Mismo programa con historial de 128 pasos | 2 785 520 ns | 2 458 ns |
+| Lectura de un mundo JSON con 10 000 casillas ocupadas | 1 449 979 ns | 1 000 062 ns |
+| Escritura del mismo mundo en JSON | 455 833 ns | 440 583 ns |
+| 10 000 giros anidados dentro del límite | 163 ns | 163 ns |
+
+En las dos primeras filas se pide a Karel girar 999 999 999 veces con un presupuesto de 300 001 instrucciones. Al agotarse ha realizado 100 000 giros lógicos. El cronómetro mide el cálculo del resultado con el programa ya compilado. La ventaja depende de que el cuerpo solo contenga giros. En las condiciones más comunes los cambios fueron pequeños y también hubo aumentos de tiempo, como un 2,1 % en el análisis de Pascal, un 2,0 % en la escritura XML y un 1,3 % en recursión. Los resultados son locales y no se evaluó significación estadística.
 
 ## Optimización de ejecución e historial
 
@@ -93,7 +119,7 @@ El [CSV de esta revisión](motor-optimizacion.csv) contiene las 21 muestras de c
 ### Cómo interpretar los resultados
 
 - Las dos sesiones con mapas grandes incluyen la creación de la sesión, 200 pares de recoger y dejar, un historial de 256 pasos y 100 retrocesos. Miden el flujo completo. El historial evita copiar el mundo en cada paso y reconstruirlo al retroceder. La creación de la sesión todavía copia los montones iniciales. Las paredes se comparten hasta que alguien las edita.
-- Los giros puros se calculan módulo cuatro cuando los límites permiten ejecutar el tramo. El caso en bloques repite 1 000 veces una secuencia de diez giros. Las mejoras de este caso y de reanudar sin historial son específicas de esa estructura. Cuando hay historial, la ejecución puede adelantar solo iteraciones que saldrían de la ventana reversible y siempre que el presupuesto alcance para el ciclo.
+- Los giros puros se calculan módulo cuatro cuando los límites permiten ejecutar el tramo. El caso en bloques repite 1 000 veces una secuencia de diez giros. Las mejoras de este caso y de reanudar sin historial son específicas de esa estructura. Cuando hay historial, la ejecución puede adelantar solo iteraciones que saldrían de la ventana reversible antes de terminar o agotar el presupuesto.
 - La caché de zumbadores se utiliza durante la ejecución. Las dos pruebas directas llaman a las primitivas públicas fuera del intérprete. El par en mapa denso subió de 9 a 10 ns. La resolución de estas muestras es de 1 ns. El historial simple y la lectura XML cambiaron poco.
 - El tamaño de un marco de llamada bajó de 24 a 16 bytes. Con el mismo XML y `/usr/bin/time -l`, el proceso que solo se apaga alcanzó 2 523 136 bytes de memoria residente máxima. El proceso recursivo alcanzó 3 653 632 bytes, con 64 999 llamadas aceptadas y un error de pila en la siguiente. La diferencia fue de 1,08 MiB. Es una observación del proceso completo.
 - Probamos ThinLTO y ThinLTO con una unidad de generación de código en una compilación intermedia. Algunas cargas mejoraron y otras empeoraron, entre ellas las de sensores y movimiento. Conservamos el perfil estándar. Las medidas corresponden a esta Mac y no predicen los tiempos en teléfonos.

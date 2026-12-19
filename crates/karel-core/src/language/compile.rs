@@ -261,7 +261,7 @@ impl Linker<'_> {
         }
         Ok(Type::Bool)
     }
-    fn block(&mut self, body: &Block, d: usize) -> Result<bool> {
+    fn block(&mut self, body: &[Statement], d: usize) -> Result<bool> {
         self.check(d)?;
         let mut returns = false;
         for s in body {
@@ -270,13 +270,14 @@ impl Linker<'_> {
             let start = self.here();
             match &s.kind {
                 Kind::Invoke(call) => self.value(call, Type::Void, 0)?,
-                Kind::If(cond, yes, no) => {
+                Kind::If(cond, yes, _) | Kind::IfEmptyElse(cond, yes) => {
+                    let no = s.kind.else_body();
                     self.value(cond, Type::Bool, 0)?;
                     let test = self.emit(Op::Jump);
                     let a = self.block(yes, d + 1)?;
-                    let skip = (!no.is_empty()).then(|| self.emit(Op::Jump));
+                    let skip = no.map(|_| self.emit(Op::Jump));
                     self.image.ops[test] = Op::Branch.arg(self.here());
-                    let b = self.block(no, d + 1)?;
+                    let b = self.block(no.unwrap_or_default(), d + 1)?;
                     returns |= a && b;
                     if let Some(i) = skip {
                         self.image.ops[i] = Op::Jump.arg(self.here())

@@ -1060,3 +1060,27 @@ fn session_nested_turnoff_rewinds_and_replays_cleanly() {
         assert_eq!(s.state(), &final_state);
     }
 }
+
+#[test]
+fn dense_world_json_preserves_order_and_last_nonzero_entry() {
+    let mut w = corridor(100);
+    for x in 1..=100 {
+        w.set_beepers(Coord::new(x, 1), BeeperCount::Finite(x))
+            .unwrap();
+    }
+    let original = serde_json::to_string(&w).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&original).unwrap();
+    let cells = v["beepers"].as_array_mut().unwrap();
+    cells.reverse();
+    let mut first = cells.last().unwrap().clone();
+    first["count"] = serde_json::json!({"Finite":12});
+    cells.push(first.clone());
+    first["count"] = serde_json::json!({"Finite":0});
+    cells.push(first);
+    let mut decoded: World = serde_json::from_value(v).unwrap();
+    assert_eq!(decoded.beepers_at_karel(), BeeperCount::Finite(12));
+    decoded
+        .set_beepers(Coord::new(1, 1), BeeperCount::Finite(1))
+        .unwrap();
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), original);
+}

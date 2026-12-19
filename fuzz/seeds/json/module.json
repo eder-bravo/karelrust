@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "globals": false,
+  "debug": false,
+  "functions": [],
+  "main": [
+    {
+      "line": 1,
+      "kind": {
+        "If": [
+          {
+            "Apply": [
+              "frontIsClear",
+              []
+            ]
+          },
+          [
+            {
+              "line": 1,
+              "kind": {
+                "Invoke": {
+                  "Apply": [
+                    "move",
+                    []
+                  ]
+                }
+              }
+            }
+          ],
+          []
+        ]
+      }
+    },
+    {
+      "line": 1,
+      "kind": {
+        "Invoke": {
+          "Apply": [
+            "turnoff",
+            []
+          ]
+        }
+      }
+    }
+  ]
+}

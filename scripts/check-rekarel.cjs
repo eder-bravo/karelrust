@@ -59,6 +59,16 @@ compare('import rekarel.debug; '+main('move();snapshot();turnleft();snapshot();'
 for(const limit of [1,2,3,4,5,9,15])compare(main('iterate(3){move();turnleft();}'),w=>w.maxInstructions=limit);
 compare(main('iterate(4)move();'),w=>w.maxMove=2);
 for(const key of ['maxStackSize','maxStackMemory','maxCallSize'])compare('class program{void f(a,b){f(a,b);}program(){f(1,2);}}',w=>w[key]=key==='maxCallSize'?1:5);
+// Both dialects emitted by Rust must also compile in ReKarel. The input
+// deliberately uses a local name that collides with a zero-argument function.
+for (const src of [
+  'class program { int n(){return 3;} int karel_arg_0(){return 1;} int f(n){if(iszero(n))return n();else return n;} program(){iterate(f(0))move();iterate(f(2))turnleft();}}',
+  'import rekarel.globals; '+main('if('+ '!'.repeat(40) +'true())iterate(currentColumn())turnleft();'),
+  main('if(frontIsClear())'.repeat(40)+'move();'),
+]) {
+  fs.writeFileSync(path.join(tmp,'input.java'),src);
+  compare(call('format','input.java','java'));
+}
 console.log({version,passed,failed});
 if(failed)process.exitCode=1;
 fs.rmSync(tmp,{recursive:true,force:true});

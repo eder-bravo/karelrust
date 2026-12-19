@@ -305,13 +305,13 @@ mod beepers_serde {
         D: Deserializer<'de>,
     {
         let entries = Vec::<Entry>::deserialize(deserializer)?;
-        let mut map = BTreeMap::new();
-        for entry in entries {
-            if entry.count.is_positive() {
-                map.insert(entry.coord, entry.count);
-            }
-        }
-        Ok(map)
+        // Serialized worlds are already sorted. Bulk construction avoids
+        // a tree search per cell and keeps the last positive duplicate.
+        Ok(entries
+            .into_iter()
+            .filter(|e| e.count.is_positive())
+            .map(|e| (e.coord, e.count))
+            .collect())
     }
 }
 

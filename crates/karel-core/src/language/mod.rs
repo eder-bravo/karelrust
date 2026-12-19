@@ -67,11 +67,23 @@ pub struct Statement {
 pub enum Kind {
     Invoke(Expr),
     If(Expr, Block, Block),
+    /// An explicit empty else still emits a jump on the true path. Keep
+    /// the v1 meaning of If with an empty third field (no else).
+    IfEmptyElse(Expr, Block),
     While(Expr, Block),
     Repeat(Expr, Block),
     Return(Option<Expr>),
     Break,
     Continue,
+}
+impl Kind {
+    fn else_body(&self) -> Option<&[Statement]> {
+        match self {
+            Self::If(_, _, body) if !body.is_empty() => Some(body),
+            Self::IfEmptyElse(..) => Some(&[]),
+            _ => None,
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Expr {
