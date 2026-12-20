@@ -1,6 +1,9 @@
 //! Reproducible interactive session with bounded backward history and safe world edits.
 
-use std::collections::VecDeque;
+use crate::{
+    Cond,
+    history::{History, Record},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +47,25 @@ struct Undo {
     cell: Option<BeeperCount>,
 }
 
+impl Record for Undo {
+    fn saved(&self) -> usize {
+        self.len - self.untouched
+    }
+    fn payload(&self) -> usize {
+        // Children of a compound condition are boxed. The root is inline.
+        fn heap(c: &Cond) -> usize {
+            match c {
+                Cond::Not(x) => size_of::<Cond>() + heap(x),
+                Cond::And(x, y) | Cond::Or(x, y) => 2 * size_of::<Cond>() + heap(x) + heap(y),
+                _ => 0,
+            }
+        }
+        match &self.event {
+            Some(StepEvent::Branch { cond, .. }) => heap(cond),
+            _ => 0,
+        }
+    }
+}
 /// Interactive Karel execution session backed by `transition_one`.
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -51,8 +73,7 @@ pub struct Session {
     initial_world: World,
     limits: Limits,
     state: VmState,
-    history: VecDeque<Undo>,
-    frames: VecDeque<Frame>,
+    history: History<Undo, Frame>,
     world_revision: u64,
 }
 
@@ -65,8 +86,7 @@ impl Session {
             initial_world,
             limits,
             state,
-            history: VecDeque::new(),
-            frames: VecDeque::new(),
+            history: History::default(),
             world_revision: 0,
         }
     }
@@ -86,14 +106,24 @@ impl Session {
         &self.limits
     }
 
+    pub fn history_bytes(&self) -> usize {
+        self.history.bytes()
+    }
+    pub fn history_byte_limit(&self) -> usize {
+        self.history.limit()
+    }
+    pub fn set_history_byte_limit(&mut self, bytes: usize) {
+        self.history.set_limit(bytes);
+    }
+
     /// Returns the number of reversible snapshots currently stored in history.
     pub fn history_len(&self) -> usize {
-        self.history.len()
+        self.history.entries.len()
     }
 
     /// Returns `true` if [`Session::step_backward`] can restore an earlier snapshot.
     pub fn can_step_backward(&self) -> bool {
-        !self.history.is_empty()
+        !self.history.entries.is_empty()
     }
 
     /// Monotonic counter incremented whenever [`Session::edit_world`] succeeds.
@@ -120,7 +150,7 @@ impl Session {
 
         self.begin_step();
         let event = loop {
-            if let Some(u) = self.history.back_mut() {
+            if let Some(u) = self.history.entries.back_mut() {
                 let frames = &self.state.frames;
                 let mut keep = frames.len().saturating_sub(1);
                 if let Some(Frame::Exec { stmt }) = frames.last() {
@@ -132,10 +162,9 @@ impl Session {
                         _ => {}
                     }
                 }
-                if keep < u.untouched {
-                    self.frames
-                        .extend(frames[keep..u.untouched].iter().rev().copied());
-                    u.untouched = keep;
+                let end = u.untouched;
+                if keep < end && self.history.save(&frames[keep..end]) {
+                    self.history.entries.back_mut().unwrap().untouched = keep;
                 }
             }
             if let Some(ev) = transition_one::<true>(&self.program, &mut self.state, &self.limits) {
@@ -161,16 +190,13 @@ impl Session {
     /// Restores the immediately preceding VM snapshot, including exact world,
     /// stack frames, counters, status, and last event.
     pub fn step_backward(&mut self) -> Result<&VmState, CoreError> {
-        let prev = self
-            .history
-            .pop_back()
-            .ok_or(CoreError::NoHistoryToStepBack)?;
+        let prev = self.history.pop().ok_or(CoreError::NoHistoryToStepBack)?;
         let state = &mut self.state;
         state.frames.truncate(prev.untouched);
         for _ in prev.untouched..prev.len {
             state
                 .frames
-                .push(self.frames.pop_back().expect("recorded frame"));
+                .push(self.history.values.pop_back().expect("recorded frame"));
         }
         state.status = VmStatus::Running;
         state.counters = prev.counters;
@@ -186,7 +212,6 @@ impl Session {
     /// Resets execution to the current `initial_world` and clears execution history.
     pub fn reset(&mut self) {
         self.history.clear();
-        self.frames.clear();
         self.state = VmState::new(&self.program, self.initial_world.clone());
     }
 
@@ -228,20 +253,19 @@ impl Session {
         if max == 0 {
             return;
         }
-        if self.history.len() == max {
-            let old = self.history.pop_front().unwrap();
-            self.frames.drain(..old.len - old.untouched);
-        }
         let s = &mut self.state;
-        self.history.push_back(Undo {
-            counters: s.counters,
-            event: s.last_event.take(),
-            len: s.frames.len(),
-            untouched: s.frames.len(),
-            pos: s.world.karel_pos(),
-            dir: s.world.karel_dir(),
-            bag: s.world.karel_bag(),
-            cell: None,
-        });
+        self.history.push(
+            Undo {
+                counters: s.counters,
+                event: s.last_event.take(),
+                len: s.frames.len(),
+                untouched: s.frames.len(),
+                pos: s.world.karel_pos(),
+                dir: s.world.karel_dir(),
+                bag: s.world.karel_bag(),
+                cell: None,
+            },
+            max,
+        );
     }
 }

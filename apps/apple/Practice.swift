@@ -103,6 +103,8 @@ enum Playground {
     var revision = UUID()
     var message = ""
     var moves: [Move] = []
+    private(set) var selectedInstruction: Int?
+    private var planReady = false
     var failure: String?
     var choice: Int?
     var source: Int?
@@ -129,6 +131,8 @@ enum Playground {
         pause()
         stage = next
         moves = []
+        selectedInstruction = nil
+        planReady = false
         message = ""
         choice = nil
         source = nil
@@ -170,7 +174,13 @@ enum Playground {
     }
 
     func command(_ m: Move) {
-        guard !playing else { return }
+        guard usedManual, !playing else { return }
+        if stage == .build, let index = selectedInstruction {
+            moves[index] = m
+            selectedInstruction = nil
+            editPlan()
+            return
+        }
         guard moves.count < (stage == .practice ? 128 : 16) else {
             message = "Secuencia llena. Deshaz pasos o reinicia."
             return
@@ -180,7 +190,20 @@ enum Playground {
         else { editPlan() }
     }
 
-    func editPlan() {
+    func selectInstruction(_ index: Int) {
+        guard stage == .build, !playing, moves.indices.contains(index) else { return }
+        selectedInstruction = selectedInstruction == index ? nil : index
+    }
+
+    func removeInstruction() {
+        guard stage == .build, !playing, let index = selectedInstruction else { return }
+        moves.remove(at: index)
+        selectedInstruction = nil
+        editPlan()
+    }
+
+    private func editPlan() {
+        planReady = false
         step = 0
         failure = nil
         message = ""
@@ -188,8 +211,9 @@ enum Playground {
     }
 
     func undo() {
-        guard !moves.isEmpty else { return }
+        guard usedManual, !playing, !moves.isEmpty else { return }
         moves.removeLast()
+        selectedInstruction = nil
         if stage == .practice { manual() } else { editPlan() }
     }
 
@@ -236,14 +260,55 @@ enum Playground {
     }
 
     func play() {
-        if step == 0 && stage == .build { manual() }
+        if stage == .build {
+            guard preparePlan() else { return }
+            if ended { rewindPlan() }
+            selectedInstruction = nil
+        }
         guard let run, step + 1 < run.frames.count else { return }
         revision = UUID()
         playing = true
     }
 
     func advance() {
-        guard playing, let run, step+1 < run.frames.count else { pause(); return }
+        guard playing else { return }
+        showNextFrame()
+    }
+
+    func stepPlanForward() {
+        guard stage == .build, !playing, preparePlan() else { return }
+        selectedInstruction = nil
+        showNextFrame()
+    }
+
+    func stepPlanBackward() {
+        guard stage == .build, step > 0 else { return }
+        pause()
+        step -= 1
+        solved = false
+        message = ""
+    }
+
+    func rewindPlan() {
+        guard stage == .build else { return }
+        pause()
+        step = 0
+        solved = false
+        message = ""
+        selectedInstruction = nil
+    }
+
+    private func preparePlan() -> Bool {
+        guard !moves.isEmpty else { return false }
+        if !planReady {
+            manual()
+            planReady = run != nil
+        }
+        return planReady
+    }
+
+    private func showNextFrame() {
+        guard let run, step+1 < run.frames.count else { pause(); return }
         step += 1
         guard ended else { return }
         pause()

@@ -9,15 +9,15 @@
 <p align="center">
   <a href="#probá-la-ruta-del-faro">Primer reto</a> ·
   <a href="#el-motor">Motor</a> ·
-  <a href="apps/README.md">Aplicaciones</a> ·
-  <a href="docs/robustez-motor.md">Pruebas de robustez</a>
+  <a href="#aplicaciones">Aplicaciones</a> ·
+  <a href="docs/aceptacion-motor.md">Auditoría</a>
 </p>
 
-**KarelRust es un motor de Karel escrito en Rust para enseñar programación y evaluar soluciones sin conexión a internet.**
+**Con KarelRust podés aprender a programar, probar un programa en distintos mapas y volver al paso donde falló.** El motor está escrito en Rust y funciona sin conexión a internet.
 
-Empecé este proyecto con una pregunta para mis alumnos de primer semestre. Si una IA te entrega un programa y funciona a la primera, **¿qué tendrías que probar para confiar en él?**
+Empecé este proyecto con una pregunta para mis alumnos de primer semestre. **Si un programa funciona a la primera, ¿qué tendrías que probar para confiar en él?** La pregunta importa también cuando una IA escribió el código.
 
-Me interesa que desde el primer día puedas dar instrucciones, anticipar qué va a hacer Karel y poner a prueba tus ideas, incluso si todavía no sabés escribir código. Por eso elegí un mundo donde podés mover una pared, dejar un zumbador más o volver al paso exacto en que tu predicción dejó de coincidir con lo que pasó.
+Desde el primer día podés darle instrucciones a Karel con botones y anticipar qué va a hacer, aunque todavía no sepas escribir código. Después, cambiá el mapa y fijate si el mismo programa sigue funcionando. Si falla, buscá el paso exacto y explicá qué pasó.
 
 ## Probá la Ruta del faro
 
@@ -61,14 +61,24 @@ cargo run --locked -p karel-cli -- verify faro
 
 Con un solo mapa podés demostrar que una solución falla. A ese mapa lo llamamos **contraejemplo**. Encontrarlo y explicar por qué falla el programa es una de las habilidades que quiero trabajar con KarelRust.
 
+También podés [buscar un contraejemplo en laberintos de 3 × 3](docs/verificacion-motor.md#encontrar-un-mapa-que-refuta-una-solución). El buscador devuelve un mapa en el que falla el programa y una ruta que sí llega a la meta.
+
+## Aplicaciones
+
+En macOS, abrí **Explora** para conocer los controles. Después pasá a **Construye**, armá una secuencia con los botones y ejecutala. Podés reemplazar un paso, retroceder y volver a probar.
+
+En iOS y Android, abrí la Ruta del faro para probar **Predice** y **Refuta**. En Predice, elegí cuántos zumbadores va a recoger Karel y comprobá tu respuesta. En Refuta, cambiá el mapa para encontrar un caso donde falle la regla. [Guía para compilar y probar las aplicaciones](apps/README.md)
+
 ## El motor
 
-Los dos perfiles comparten el tablero, los muros y las acciones de Karel. Cada perfil tiene sus propias reglas para contar instrucciones. Dentro de cada uno, podés ejecutar de corrido o avanzar paso a paso y comparar el resultado.
+Para construir un [editor clásico de Karel](docs/karel-clasico.md), podés abrir y editar mundos, compilar Pascal o Java de Karel, depurar por pasos y evaluar la salida desde Rust, Swift o Kotlin. También podés abrir y guardar mundos MDO con sus reglas KEC.
+
+Los dos perfiles comparten el tablero, los muros, los 18 sensores clásicos, las acciones de Karel y la gestión del historial. Cada perfil tiene sus propias reglas para contar instrucciones. Dentro de cada uno, podés ejecutar de corrido o avanzar paso a paso y comparar el resultado.
 
 - **Aula.** [El motor](crates/karel-core) recibe programas estructurados que una interfaz puede construir con botones. [Las misiones](crates/karel-lessons) definen qué tiene que lograr el alumno y cómo se evalúa su solución.
 - **Competencia.** [El compilador](crates/karel-core/src/language) acepta Karel Pascal, Karel Java y módulos JSON. Admite procedimientos, parámetros enteros, recursión directa y mutua, funciones con retorno y archivos XML de competencia. El depurador permite poner puntos de interrupción, consultar la pila de llamadas y retroceder.
 
-El motor usa contadores de instrucciones y acciones para aplicar los límites. El historial guarda los cambios de cada paso. Así podés volver a una decisión anterior y revisar qué había en el tablero, qué llevaba Karel en la mochila y qué función estaba ejecutando.
+El motor usa contadores de instrucciones y acciones para aplicar los límites. El historial guarda los cambios recientes hasta alcanzar el límite de pasos o de memoria. Por defecto, cada sesión reserva como máximo 8 MiB para el historial. Podés ajustar ese tope. Así podés volver a una decisión anterior y revisar qué había en el tablero, qué llevaba Karel en la mochila y qué función estaba ejecutando.
 
 ### Ejecutá un programa de competencia
 
@@ -83,13 +93,22 @@ cargo run --locked --release -p karel-cli -- format fixtures/competition/recursi
 
 | Prueba | Resultado de la última revisión |
 | --- | ---: |
-| Pruebas de Rust en desarrollo y en `release` | 80 de 80 en cada configuración |
+| Pruebas de Rust en desarrollo y en `release` | 155 de 155 en cada configuración |
+| Resultados de Lean contrastados con Rust | 36 844 de 36 844 |
 | Casos y traducciones de ReKarel-TestSuite | 551 de 551 |
 | Comparaciones fijas de XML y contadores con ReKarel | 202 de 202 |
-| Comparaciones generadas sin capturas | 25 000 de 25 000 |
+| Comparaciones generadas sin capturas | 100 000 de 100 000 |
 | Comparaciones generadas con capturas | 9 686 de 10 000 |
+| Fuzzing | 10 millones de ejecuciones del motor corregido sin fallos |
+| Mutaciones detectadas | 1 911 de 2 075 compilables (92,10 %) |
+| iPhone físico | 3 millones de ciclos de prueba desde Swift y UniFFI |
+| Emulador Android ARM64 | 50 000 ciclos de prueba del motor Rust |
+
+En la auditoría podés revisar la cobertura, los mutantes supervivientes y las mediciones de memoria. Quedan la prueba en un Android físico y el cotejo exhaustivo de las reglas. La revisión independiente fue automatizada. [Auditoría del motor](docs/aceptacion-motor.md)
 
 **Hay una diferencia conocida con ReKarel 3.1.0-beta.7.** En [este ejemplo](fuzz/seeds/source/snapshots.java), Karel debe girar tres veces y registrar su estado después de cada giro. ReKarel termina tras el primero. En KarelRust mantuve los tres giros porque registrar lo que ocurre debe dejar intacto el contador del ciclo. Si necesitás que ambos motores den el mismo veredicto, evitá usar `snapshot()` dentro de `iterate`.
+
+En [verificación y rendimiento](docs/verificacion-motor.md) explico cómo comparo la máquina virtual con un intérprete independiente, qué propiedades probé en Lean y cuánto cambia el tiempo de navegación al indexar los muros.
 
 El [informe de robustez](docs/robustez-motor.md) explica cómo reproducir las 314 diferencias y cómo se hicieron las campañas de fuzzing. Para correr las pruebas locales, usá estos comandos.
 
@@ -98,6 +117,7 @@ cargo test --locked --workspace --all-features
 cargo test --locked --release --workspace --all-features
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+python3 scripts/verify-audit.py
 ```
 
 ## Para seguir explorando
@@ -108,10 +128,10 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 | Probar mundos y programas desde la terminal | [Consola](crates/karel-cli) y [ejemplos](fixtures/competition) |
 | Compilar las aplicaciones de macOS, iOS y Android | [Guía de aplicaciones](apps/README.md) |
 | Usar el motor desde Swift o Kotlin | [Puente UniFFI](crates/karel-ffi) y [contrato de la interfaz](docs/ffi-contract.md) |
-| Revisar los límites y medir el rendimiento | [Informe técnico](docs/motor-competencia.md), [mediciones](docs/motor-revision.csv) y [script de pruebas](scripts/bench-engine.sh) |
+| Revisar los límites y medir el rendimiento | [Informe técnico](docs/motor-competencia.md), [mediciones de la auditoría](docs/rendimiento-final.csv) y [script de comparación](scripts/compare-engine.py) |
 
 ## Lo que sigue
 
-Quiero que un profesor pueda definir las condiciones de un reto y que el motor busque un mapa donde falle una solución. En la Ruta del faro ya podemos recorrer todas las combinaciones de un problema pequeño. El siguiente desafío es encontrar contraejemplos útiles en mundos más grandes y estudiar qué aprende el alumno cuando tiene que explicar el fallo.
+El próximo paso es probar la secuencia **Construye, Predice y Refuta** con alumnos de primer semestre. Primero armás un programa. Después probás un segundo mapa, señalás dónde falla y explicás qué cambió.
 
-También quedan pendientes las mediciones en teléfonos físicos, la integración del perfil de competencia en las aplicaciones y la distribución para Windows y Linux.
+Quiero que un profe pueda definir las condiciones de un reto y que el motor le ayude a encontrar un mapa donde falle una solución. En la Ruta del faro ya podemos recorrer todas las combinaciones de un problema pequeño. Queda estudiar qué cambios en el mapa ayudan a los alumnos a explicar sus errores.

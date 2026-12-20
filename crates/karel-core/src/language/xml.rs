@@ -10,7 +10,7 @@ type Result<T> = std::result::Result<T, String>;
 
 const MAX_XML_BYTES: usize = 16 * 1024 * 1024;
 const NODES_LIMIT: u32 = 300_000;
-const WORLD_BOUNDS: WorldBounds = WorldBounds {
+pub const WORLD_BOUNDS: WorldBounds = WorldBounds {
     max_width: 1000,
     max_height: 1000,
 };
@@ -1095,6 +1095,13 @@ fn read_fast(s: &str, strict: bool) -> FastResult<Case> {
 
 fn read_dom(s: &str, strict: bool) -> Result<Case> {
     let tree = doc(s)?;
+    if tree
+        .descendants()
+        .flat_map(|n| n.attributes())
+        .any(|a| a.namespace().is_some())
+    {
+        return Err("qualified input attributes are unsupported".into());
+    }
     let root = tree.root_element();
     if !root.has_tag_name("ejecucion") {
         return Err("expected ejecucion".into());
@@ -1523,6 +1530,11 @@ fn normalize_ws(raw: &str) -> String {
 
 pub fn parse_output(s: &str) -> Result<Output> {
     fn element(n: Node<'_, '_>, d: u8) -> Result<Output> {
+        // Output keys are local names. Never collapse two distinct XML
+        // names into the same key when comparing a grading result.
+        if n.tag_name().namespace().is_some() || n.attributes().any(|a| a.namespace().is_some()) {
+            return Err("qualified output names are unsupported".into());
+        }
         if d > 8 {
             return Err("invalid output nesting".into());
         }
@@ -1744,3 +1756,7 @@ mod tests {
         assert!(read_dom(&over_limit, false).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/internal/xml.rs"]
+mod acceptance;

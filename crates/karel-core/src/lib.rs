@@ -23,9 +23,12 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+mod discard;
 pub mod error;
+mod history;
 pub mod language;
 pub mod limits;
+pub use history::DEFAULT_HISTORY_BYTES;
 pub mod session;
 pub mod validator;
 pub mod vm;

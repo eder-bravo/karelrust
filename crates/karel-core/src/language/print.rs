@@ -19,7 +19,7 @@ fn aliases(m: &Module) -> BTreeMap<String, String> {
         let folded = id.to_lowercase();
         let word = parse::pascal(id);
         let reserved = word != folded
-            || keyword_id(&word).is_some()
+            || compile::check_name(&folded, 0).is_err()
             || matches!(
                 word.as_ref(),
                 "inicio"
@@ -196,7 +196,7 @@ impl<'a> Printer<'a> {
 }
 pub fn format_source(m: &Module, dialect: Dialect) -> Result<String, Diagnostic> {
     m.compile()?;
-    Ok(render(m, dialect))
+    checked_text(m, dialect)
 }
 /// A validated source and its linked code, kept together for repeated rendering.
 pub struct CheckedModule {
@@ -205,7 +205,13 @@ pub struct CheckedModule {
 }
 impl CheckedModule {
     pub fn new(module: Module) -> Result<Self, Diagnostic> {
-        let code = module.compile()?;
+        let code = match module.compile() {
+            Ok(value) => value,
+            Err(error) => {
+                crate::discard::rejected_module(module);
+                return Err(error);
+            }
+        };
         Ok(Self { module, code })
     }
     pub fn module(&self) -> &Module {
@@ -214,9 +220,22 @@ impl CheckedModule {
     pub fn code(&self) -> &Code {
         &self.code
     }
+    /// Use try_render for file export. This method also allows previews
+    /// of modules whose textual representation exceeds parser limits.
     pub fn render(&self, dialect: Dialect) -> String {
         render(&self.module, dialect)
     }
+    /// Export only if the target dialect can compile this representation.
+    pub fn try_render(&self, dialect: Dialect) -> Result<String, Diagnostic> {
+        checked_text(&self.module, dialect)
+    }
+}
+fn checked_text(m: &Module, dialect: Dialect) -> Result<String, Diagnostic> {
+    let text = render(m, dialect);
+    // Pascal calls can gain parentheses in Java, consuming two extra
+    // tokens each. Apply the destination's actual limits and type checks.
+    compile(&text, dialect)?;
+    Ok(text)
 }
 fn render(m: &Module, dialect: Dialect) -> String {
     let java = dialect == Dialect::Java;
@@ -335,5 +354,14 @@ fn render(m: &Module, dialect: Dialect) -> String {
     p.block(&m.main, 2);
     p.line(1, if java { "}" } else { "termina-ejecucion" });
     p.line(0, if java { "}" } else { "finalizar-programa" });
+    // Indentation is optional. Keep line boundaries for the debugger.
+    if p.s.len() > parse::MAX_SOURCE_BYTES {
+        let mut compact = String::new();
+        for line in p.s.lines() {
+            compact.push_str(line.trim_start());
+            compact.push('\n');
+        }
+        return compact;
+    }
     p.s
 }

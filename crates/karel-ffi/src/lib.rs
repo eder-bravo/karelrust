@@ -10,7 +10,7 @@ mod convert;
 mod faro;
 mod language;
 pub use faro::*;
-pub use language::{KarelCode, KarelDebugger, SourceError, SourceFormat};
+pub use language::*;
 mod types;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -76,6 +76,17 @@ impl KarelSession {
         Ok(Arc::new(Self {
             inner: Mutex::new(Session::new(validated, initial_world, core_limits)),
         }))
+    }
+
+    pub fn history_bytes(&self) -> Result<u64, KarelFfiError> {
+        Ok(self.lock_fallible()?.history_bytes() as u64)
+    }
+    pub fn history_byte_limit(&self) -> Result<u64, KarelFfiError> {
+        Ok(self.lock_fallible()?.history_byte_limit() as u64)
+    }
+    pub fn set_history_byte_limit(&self, bytes: u32) -> Result<(), KarelFfiError> {
+        self.lock_fallible()?.set_history_byte_limit(bytes as usize);
+        Ok(())
     }
 
     /// Advances execution by one visible pedagogical step.

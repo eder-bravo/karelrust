@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 mod compile;
+pub mod legacy;
 mod machine;
 mod parse;
 mod print;
@@ -28,6 +29,8 @@ pub struct Diagnostic {
     pub line: u32,
     pub message: String,
 }
+#[cold]
+#[inline(never)]
 fn err<T>(line: u32, msg: impl Into<String>) -> Result<T, Diagnostic> {
     Err(Diagnostic {
         line,
@@ -110,6 +113,7 @@ struct Target {
     entry: u32,
     argc: u8,
     memory: u8,
+    adjusted_param: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +128,8 @@ enum Op {
     Load,
     Param,
     Read,
+    FrontMove,
+    ReadShort,
     Not,
     Zero,
     Infinite,
@@ -159,6 +165,10 @@ impl Op {
     }
 }
 impl Instruction {
+    // Param-only hints for the immediately following unary operator.
+    const PARAM_ZERO: u16 = 1;
+    const PARAM_ADD: u16 = 2;
+
     fn extra(mut self, v: u16) -> Self {
         self.extra = v;
         self
@@ -188,7 +198,13 @@ impl Module {
     }
     /// Preserve symbols for the debugger without cloning a disposable tree.
     pub fn into_code(self) -> Result<Code, Diagnostic> {
-        let mut image = compile::link(&self)?;
+        let mut image = match compile::link(&self) {
+            Ok(value) => value,
+            Err(error) => {
+                crate::discard::rejected_module(self);
+                return Err(error);
+            }
+        };
         image
             .routines
             .extend(self.functions.into_iter().map(|f| Routine {

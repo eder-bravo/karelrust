@@ -214,6 +214,58 @@ impl BeeperCount {
 /// Shared empty wall set returned by [`World::all_walls`] for wall-less worlds.
 static EMPTY_WALLS: BTreeSet<WallEdge> = BTreeSet::new();
 
+// The ordered set remains authoritative for editing and serialization.
+// Two bits per cell, shared by clones. Only validated edges reach the index.
+#[derive(Clone, Debug)]
+struct Walls {
+    edges: BTreeSet<WallEdge>,
+    bits: Option<Box<[u64]>>,
+}
+
+impl PartialEq for Walls {
+    fn eq(&self, other: &Self) -> bool {
+        self.edges == other.edges
+    }
+}
+impl Eq for Walls {}
+
+impl Walls {
+    fn new(edges: BTreeSet<WallEdge>) -> Self {
+        Self { edges, bits: None }
+    }
+
+    fn bit(width: u32, e: WallEdge) -> (usize, u64) {
+        let cell = (e.coord.y - 1) * width + e.coord.x - 1;
+        let i = cell * 2 + u32::from(e.side == WallSide::North);
+        ((i / 64) as usize, 1u64 << (i % 64))
+    }
+
+    // Retain an allocated index until the last wall is removed to avoid
+    // rebuilding it when the editor toggles a wall at the threshold.
+    fn index_if_needed(&mut self, width: u32, height: u32) {
+        let cells = u64::from(width) * u64::from(height);
+        if self.edges.len() < 8 || cells > 10_000 {
+            return;
+        }
+        let mut bits = vec![0; cells.div_ceil(32) as usize].into_boxed_slice();
+        for &e in &self.edges {
+            let (i, mask) = Self::bit(width, e);
+            bits[i] |= mask;
+        }
+        self.bits = Some(bits);
+    }
+
+    #[inline]
+    fn contains(&self, width: u32, e: WallEdge) -> bool {
+        if let Some(bits) = &self.bits {
+            let (i, mask) = Self::bit(width, e);
+            bits[i] & mask != 0
+        } else {
+            self.edges.contains(&e)
+        }
+    }
+}
+
 /// Complete deterministic state of a Karel world.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "WorldInput")]
@@ -227,7 +279,7 @@ pub struct World {
     beepers: BTreeMap<Coord, BeeperCount>,
     // `None` when empty so wall-less worlds never allocate or refcount an `Arc`.
     #[serde(serialize_with = "walls_serde::serialize")]
-    walls: Option<Arc<BTreeSet<WallEdge>>>,
+    walls: Option<Arc<Walls>>,
     // Private write-back slot. Both VMs flush before exposing the world.
     #[serde(skip)]
     pending: Option<BeeperCount>,
@@ -257,17 +309,20 @@ impl TryFrom<WorldInput> for World {
             beepers,
             walls,
         } = input;
-        let world = Self {
+        let mut world = Self {
             width,
             height,
             karel_pos,
             karel_dir,
             karel_bag,
             beepers,
-            walls: (!walls.is_empty()).then(|| Arc::new(walls)),
+            walls: (!walls.is_empty()).then(|| Arc::new(Walls::new(walls))),
             pending: None,
         };
         world.validate()?;
+        if let Some(w) = &mut world.walls {
+            Arc::make_mut(w).index_if_needed(width, height);
+        }
         Ok(world)
     }
 }
@@ -316,22 +371,18 @@ mod beepers_serde {
 }
 
 mod walls_serde {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use serde::{Serialize, Serializer};
 
-    use super::{EMPTY_WALLS, WallEdge};
+    use super::{EMPTY_WALLS, Walls};
 
-    pub fn serialize<S>(
-        walls: &Option<Arc<BTreeSet<WallEdge>>>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error>
+    pub fn serialize<S>(walls: &Option<Arc<Walls>>, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
         match walls {
-            Some(walls) => walls.as_ref().serialize(serializer),
+            Some(walls) => walls.edges.serialize(serializer),
             None => EMPTY_WALLS.serialize(serializer),
         }
     }
@@ -451,7 +502,7 @@ impl World {
             self.ensure_valid_coord(coord)?;
         }
         if let Some(walls) = &self.walls {
-            for &edge in walls.iter() {
+            for &edge in &walls.edges {
                 let dir = match edge.side {
                     WallSide::North => Direction::North,
                     WallSide::East => Direction::East,
@@ -482,6 +533,7 @@ impl World {
 
     /// Checks whether moving from `coord` in `dir` is blocked by either the
     /// implicit outer border or a bilateral internal wall.
+    #[inline]
     pub fn is_blocked(&self, coord: Coord, dir: Direction) -> bool {
         if !self.contains(coord) {
             return true;
@@ -489,7 +541,7 @@ impl World {
         self.destination_valid(coord, dir).is_err()
     }
 
-    #[inline]
+    #[inline(always)]
     fn destination_valid(&self, c: Coord, dir: Direction) -> Result<Coord, RuntimeErrorKind> {
         debug_assert!(self.contains(c));
         let (next, origin, side) = match dir {
@@ -506,10 +558,13 @@ impl World {
             _ => return Err(RuntimeErrorKind::BlockedByBorder),
         };
         if let Some(walls) = &self.walls
-            && walls.contains(&WallEdge {
-                coord: origin,
-                side,
-            })
+            && walls.contains(
+                self.width,
+                WallEdge {
+                    coord: origin,
+                    side,
+                },
+            )
         {
             return Err(RuntimeErrorKind::BlockedByWall);
         }
@@ -523,7 +578,7 @@ impl World {
             return Ok(false);
         };
         Ok(WallEdge::canonical(self.width, self.height, from, dir)
-            .is_some_and(|edge| walls.contains(&edge)))
+            .is_some_and(|edge| walls.contains(self.width, edge)))
     }
 
     /// Adds a bilateral internal wall between `from` and its neighbor in `dir`.
@@ -539,14 +594,28 @@ impl World {
         )?;
         match &mut self.walls {
             Some(walls) => {
-                if !walls.contains(&edge) {
-                    Arc::make_mut(walls).insert(edge);
+                let walls = match Arc::get_mut(walls) {
+                    Some(unique) => unique,
+                    None => {
+                        if walls.contains(self.width, edge) {
+                            return Ok(());
+                        }
+                        Arc::make_mut(walls)
+                    }
+                };
+                if walls.edges.insert(edge) {
+                    if let Some(bits) = &mut walls.bits {
+                        let (i, mask) = Walls::bit(self.width, edge);
+                        bits[i] |= mask;
+                    } else {
+                        walls.index_if_needed(self.width, self.height);
+                    }
                 }
             }
             None => {
                 let mut walls = BTreeSet::new();
                 walls.insert(edge);
-                self.walls = Some(Arc::new(walls));
+                self.walls = Some(Arc::new(Walls::new(walls)));
             }
         }
         Ok(())
@@ -566,11 +635,16 @@ impl World {
         let Some(walls) = &mut self.walls else {
             return Ok(false);
         };
-        if !walls.contains(&edge) {
+        if !walls.contains(self.width, edge) {
             return Ok(false);
         }
-        let removed = Arc::make_mut(walls).remove(&edge);
-        if walls.is_empty() {
+        let walls = Arc::make_mut(walls);
+        let removed = walls.edges.remove(&edge);
+        if let Some(bits) = &mut walls.bits {
+            let (i, mask) = Walls::bit(self.width, edge);
+            bits[i] &= !mask;
+        }
+        if walls.edges.is_empty() {
             self.walls = None;
         }
         Ok(removed)
@@ -590,6 +664,30 @@ impl World {
             };
         }
         self.destination_valid(self.karel_pos, dir).is_ok()
+    }
+
+    /// Shared classic sensor numbers follow the spelling table in language.
+    #[inline(always)]
+    pub(crate) fn classic_sensor(&self, id: u8) -> bool {
+        let yes = match id {
+            0 | 1 => self.is_front_clear(),
+            2 | 3 => self.is_left_clear(),
+            4 | 5 => self.is_right_clear(),
+            6 | 7 => self.beepers_at_karel().is_positive(),
+            8 | 9 => self.karel_bag().is_positive(),
+            10..=17 => {
+                return (self.karel_dir()
+                    == [
+                        Direction::North,
+                        Direction::South,
+                        Direction::East,
+                        Direction::West,
+                    ][(id as usize - 10) % 4])
+                    ^ (id >= 14);
+            }
+            _ => unreachable!("invalid validated sensor"),
+        };
+        yes ^ (id % 2 == 1)
     }
 
     pub fn is_front_clear(&self) -> bool {
@@ -616,6 +714,12 @@ impl World {
         if let Some(n) = self.pending {
             return n;
         }
+        self.stored_beepers_at_karel()
+    }
+
+    // Keep the tree traversal out of the VM's repeated transfer path.
+    #[inline(never)]
+    fn stored_beepers_at_karel(&self) -> BeeperCount {
         self.beepers
             .get(&self.karel_pos)
             .copied()
@@ -676,7 +780,7 @@ impl World {
     /// Returns all canonical internal walls in deterministic order.
     pub fn all_walls(&self) -> &BTreeSet<WallEdge> {
         match &self.walls {
-            Some(walls) => walls,
+            Some(walls) => &walls.edges,
             None => &EMPTY_WALLS,
         }
     }
@@ -713,7 +817,7 @@ impl World {
         }
     }
     // The only cell a primitive can change is the one Karel currently occupies.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn transfer(&mut self, pick: bool, limit: u32) -> Result<(), RuntimeErrorKind> {
         let cell = self.beepers_at_karel();
         let (src, dst, empty, full) = if pick {
@@ -975,3 +1079,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/internal/world.rs"]
+mod acceptance;

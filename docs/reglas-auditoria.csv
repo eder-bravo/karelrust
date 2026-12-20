@@ -1,0 +1,64 @@
+profile,rule,test,file,line
+Aula,Coordenadas y dimensiones de mundo,world_dimensions_and_coordinates_are_validated,crates/karel-core/tests/core_tests.rs,20
+Aula,Muros de perímetro y simetría interior,perimeter_blocks_all_directions_and_internal_walls_are_bilateral,crates/karel-core/tests/core_tests.rs,94
+Aula,Indexación y edición de muros,walls_remain_bilateral_across_index_edits_and_serialization,crates/karel-core/tests/contracts.rs,30
+Aula,Zumbadores y atomicidad al fallar,beeper_errors_and_overflow_leave_world_unmodified,crates/karel-core/tests/core_tests.rs,166
+Aula,Identificadores únicos y límites de anidamiento y repetición,validator_enforces_depth_nodes_repeat_and_unique_ids,crates/karel-core/tests/core_tests.rs,232
+Aula,Condiciones de ambos brazos,either_arm_of_if_else_counts_towards_nesting,crates/karel-core/tests/acceptance.rs,879
+Aula,Combinadores lógicos y sensores,all_sensors_and_boolean_combinators_work,crates/karel-core/tests/core_tests.rs,714
+Aula,Repetición anidada y costo exacto,nested_repeats_preserve_every_turn_and_the_exact_budget_boundary,crates/karel-core/tests/core_tests.rs,908
+Aula,Interrupción acotada de ciclos vacíos,noop_infinite_loop_exhausts_budget_cleanly,crates/karel-core/tests/core_tests.rs,453
+Aula,Coincidencia de ejecución rápida y observable,fast_observed_and_reversible_runs_agree_even_at_limits,crates/karel-core/tests/core_tests.rs,818
+Aula,Restauración antes de un apagado anidado,session_nested_turnoff_rewinds_and_replays_cleanly,crates/karel-core/tests/core_tests.rs,1011
+Aula,Rechazo de árboles extremos en una pila pequeña,rejection_of_deep_owned_trees_on_small_thread_stack,crates/karel-core/tests/acceptance.rs,699
+Aula,Límite de bytes del historial con condiciones,classroom_history_charges_each_box_and_releases_it,crates/karel-core/tests/acceptance.rs,329
+Aula,Edición de mundo e invalidación del historial,edit_world_invalidates_history_and_bounded_history_evicts_oldest,crates/karel-core/tests/core_tests.rs,523
+Aula,Faro con 19 683 mapas,faro_exhaustive_19683_maps_match_fixture,crates/karel-lessons/tests/faro_fixture.rs,201
+Competencia,Los 18 sensores concuerdan con aula,classroom_and_source_agree_on_classic_sensors,crates/karel-core/tests/stability.rs,138
+Competencia,Declaraciones y firmas de prototipos,prototypes_are_checked_by_name_type_and_arity,crates/karel-core/tests/language.rs,827
+Competencia,Identificadores y parámetros,symbol_table_checks_names_before_linking,crates/karel-core/tests/acceptance.rs,665
+Competencia,Tipos inválidos y diagnósticos,invalid_sources,crates/karel-core/tests/language.rs,221
+Competencia,Procedimientos con múltiples argumentos y retorno temprano,nested_calls_multiple_args_returns_and_loop_cleanup,crates/karel-core/tests/language.rs,66
+Competencia,Recursión directa y pila explícita,stack_is_iterative_and_failure_is_typed,crates/karel-core/tests/language.rs,74
+Competencia,Recursión mutua y representación del infinito,mutual_recursion_and_infinite_arguments_preserve_debugger_values,crates/karel-core/tests/acceptance.rs,1312
+Competencia,Retorno optimizado y cotas de profundidad y memoria,simple_integer_returns_preserve_faults_arguments_and_call_costs,crates/karel-core/tests/acceptance.rs,1241
+Competencia,Retorno optimizado conserva la entrada al depurador,adjusted_return_still_exposes_the_callee_before_stepping,crates/karel-core/tests/acceptance.rs,1334
+Competencia,Cinco primitivas y límites de ejecución,limits_and_counters,crates/karel-core/tests/language.rs,120
+Competencia,Operadores relacionales,relational_truth_tables_and_debugger_batches,crates/karel-core/tests/acceptance.rs,809
+Competencia,Aritmética y cortocircuito,arithmetic_infinity_and_short_circuit,crates/karel-core/tests/language.rs,156
+Competencia,Extremos de enteros finitos,exact_integer_domain,crates/karel-core/tests/internal/machine.rs,66
+Competencia,Saltos condicionales y límites internos,every_cut_in_fused_programs_agrees_with_single_steps,crates/karel-core/tests/acceptance.rs,901
+Competencia,Interrupción y continuación de ciclos,loop_control,crates/karel-core/tests/language.rs,179
+Competencia,Captura sin alterar el contador,snapshot_is_observational_inside_iterate,crates/karel-core/tests/generated.rs,37
+Competencia,Rama alternativa vacía explícita,explicit_empty_else_charges_only_the_taken_jump,crates/karel-core/tests/generated.rs,80
+Competencia,Pausa y reanudación por línea,breakpoints_revisit_loop_body_and_survive_rewind,crates/karel-core/tests/language.rs,789
+Competencia,Línea de llamada y pila,call_stack_records_call_site_across_lines,crates/karel-core/tests/acceptance.rs,993
+Competencia,Avance reversa reinicio y salida de función,history_boundaries_and_debugger_commands,crates/karel-core/tests/acceptance.rs,297
+Competencia,Historial acotado conserva el sufijo,bounded_history_is_an_exact_suffix,crates/karel-core/tests/stability.rs,23
+Competencia,Comparación contra intérprete de árbol,tree_checks_calls_short_circuit_control_and_snapshots,crates/karel-core/tests/contracts.rs,156
+Formatos,Traducción Java Pascal y JSON,xml_pascal_java_json_round_trip,crates/karel-core/tests/language.rs,40
+Formatos,Identificadores Unicode y sangría,printable_sources_with_unicode_and_heavy_indentation,crates/karel-core/tests/acceptance.rs,1162
+Formatos,Límite de 2 000 000 de bytes,exactly_two_million_bytes_keep_indentation_and_are_accepted,crates/karel-core/tests/acceptance.rs,1204
+Formatos,Token de 256 bytes y línea tras comentario,token_byte_limit_and_lines_after_block_comments,crates/karel-core/tests/acceptance.rs,1016
+Formatos,300 000 tokens y espacios finales,exact_token_count_ignores_trailing_comments_and_space,crates/karel-core/tests/acceptance.rs,1297
+Formatos,Rechazo de traducción por exceso de tokens,java_token_limit_applies_when_exporting_large_pascal_programs,crates/karel-core/tests/acceptance.rs,1226
+Formatos,48 niveles de anidamiento,syntax_depth_and_source_size_boundaries,crates/karel-core/tests/acceptance.rs,967
+Formatos,XML estricto y compatible,stale_xml_entries_are_clipped_only_in_compatibility_mode,crates/karel-core/tests/language.rs,320
+Formatos,XML con nodos de más,nodes_limit_matches_roxmltree_exact_boundary,crates/karel-core/src/language/xml.rs,1733
+Formatos,16 MiB y prohibición de DTD,exact_document_size_and_dtd_policy,crates/karel-core/tests/internal/xml.rs,189
+Formatos,XML de entrada y límites por comando,xml_exports_preserve_dumps_walls_and_budgets,crates/karel-core/tests/acceptance.rs,75
+Formatos,Selección de celdas y universo,xml_output_projects_only_selected_cells,crates/karel-core/tests/acceptance.rs,1093
+Formatos,Rechazo de resultados XML contradictorios,qualified_names_cannot_shadow_a_verdict_or_a_world_attribute,crates/karel-core/tests/acceptance.rs,1139
+Formatos,Veredictos XML,xml_verdicts,crates/karel-core/tests/acceptance.rs,126
+Formatos,MDO y muros,mdo_wall_records_include_perimeter_and_both_sides,crates/karel-core/tests/acceptance.rs,770
+Formatos,KEC y evaluación de montones,kec_selects_exact_cells_and_checks_remote_piles_before_running,crates/karel-core/tests/acceptance.rs,854
+UniFFI,Creación de sesión y reversa,create_step_forward_read_state_and_step_backward,crates/karel-ffi/tests/ffi_session.rs,26
+UniFFI,Flujo de evaluación clásico,classic_edit_save_translate_debug_and_grade,crates/karel-ffi/tests/source.rs,31
+UniFFI,Pausa y conservación de historial,classic_pause_matches_breakpoint_and_preserves_history,crates/karel-ffi/tests/source.rs,84
+UniFFI,Evaluación binaria,binary_document_roundtrip_and_grading,crates/karel-ffi/tests/source.rs,174
+Aula,Límite exacto de bytes al guardar un registro y su pila,byte_limit_accepts_an_exact_record_and_an_exact_value_suffix,crates/karel-core/src/history.rs,189
+Competencia,Reanudar después de reducir el historial a mitad del programa,debugger_resumes_from_the_erased_history_at_the_correct_position,crates/karel-core/tests/acceptance.rs,1395
+Competencia,Rechazo de un retorno cuyo valor sería una acción,procedure_cannot_return_an_action_as_an_expression,crates/karel-core/tests/acceptance.rs,1388
+Formatos,Separador opcional de una llamada antes de fin y sino,nested_pascal_call_may_omit_semicolon_before_end_and_else,crates/karel-core/tests/acceptance.rs,1364
+Formatos,XML de exactamente 16 MiB y rechazo del siguiente byte,exact_input_size_preserves_the_world_and_expected_budget,crates/karel-core/tests/internal/xml.rs,214
+Formatos,Ruta rápida para XML de competencia con metadatos ordinarios,canonical_competition_input_stays_on_the_fast_reader,crates/karel-core/tests/internal/xml.rs,226

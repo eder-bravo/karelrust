@@ -375,12 +375,19 @@ impl From<CoreError> for KarelFfiError {
 
 /// Validates and builds a [`World`] from a flat [`FfiWorldConfig`].
 pub(crate) fn build_world(config: FfiWorldConfig) -> Result<World, KarelFfiError> {
-    let mut world = World::new(
+    build_bounded_world(config, karel_core::WorldBounds::default())
+}
+pub(crate) fn build_bounded_world(
+    config: FfiWorldConfig,
+    bounds: karel_core::WorldBounds,
+) -> Result<World, KarelFfiError> {
+    let mut world = World::new_with_bounds(
         config.width,
         config.height,
         config.karel_pos.into(),
         config.karel_dir.into(),
         config.karel_bag.into(),
+        bounds,
     )?;
     for entry in config.beepers {
         world.set_beepers(entry.coord.into(), entry.count.into())?;
@@ -420,23 +427,21 @@ pub(crate) fn snapshot_session(session: &Session) -> FfiSnapshot {
     let state = session.state();
     let world = state.world();
 
-    let beepers = world
-        .all_beepers()
-        .iter()
-        .map(|(&coord, &count)| FfiCellBeepers {
-            coord: coord.into(),
-            count: count.into(),
-        })
-        .collect();
-
-    let walls = world.all_walls().iter().copied().map(Into::into).collect();
-
+    let FfiWorldConfig {
+        width,
+        height,
+        karel_pos,
+        karel_dir,
+        karel_bag,
+        beepers,
+        walls,
+    } = world.into();
     FfiSnapshot {
-        width: world.width(),
-        height: world.height(),
-        karel_pos: world.karel_pos().into(),
-        karel_dir: world.karel_dir().into(),
-        karel_bag: world.karel_bag().into(),
+        width,
+        height,
+        karel_pos,
+        karel_dir,
+        karel_bag,
         beepers,
         walls,
         counters: (*state.counters()).into(),
@@ -507,4 +512,29 @@ pub(crate) fn format_cond(cond: &Cond) -> String {
         }
     }
     out
+}
+
+impl From<&World> for FfiWorldConfig {
+    fn from(world: &World) -> Self {
+        let beepers = world
+            .all_beepers()
+            .iter()
+            .map(|(&coord, &count)| FfiCellBeepers {
+                coord: coord.into(),
+                count: count.into(),
+            })
+            .collect();
+
+        let walls = world.all_walls().iter().copied().map(Into::into).collect();
+
+        FfiWorldConfig {
+            width: world.width(),
+            height: world.height(),
+            karel_pos: world.karel_pos().into(),
+            karel_dir: world.karel_dir().into(),
+            karel_bag: world.karel_bag().into(),
+            beepers,
+            walls,
+        }
+    }
 }

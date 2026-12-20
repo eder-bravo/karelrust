@@ -62,9 +62,6 @@ impl<'a> Parser<'a> {
         let mut line = self.row;
         let java = self.java;
         while !s.is_empty() {
-            if self.remaining == 0 {
-                return err(line, "too many tokens");
-            }
             let c = s.chars().next().unwrap();
             if c.is_whitespace() || c == '\u{feff}' {
                 line += u32::from(c == '\n');
@@ -92,6 +89,9 @@ impl<'a> Parser<'a> {
                 line += s[..n].bytes().filter(|b| *b == b'\n').count() as u32;
                 s = &s[n..];
                 continue;
+            }
+            if self.remaining == 0 {
+                return err(line, "too many tokens");
             }
             let n = if c.is_alphabetic() || c == '_' {
                 s.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
@@ -329,9 +329,10 @@ impl<'a> Parser<'a> {
         Ok(names)
     }
 }
+pub(super) const MAX_SOURCE_BYTES: usize = 2_000_000;
 pub fn parse(source: &str, language: Dialect) -> Result<Module> {
     let java = language == Dialect::Java;
-    if source.len() > 2_000_000 {
+    if source.len() > MAX_SOURCE_BYTES {
         return err(1, "source too large");
     }
     let mut p = Parser {

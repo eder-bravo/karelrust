@@ -1,4 +1,6 @@
 //! Batch adapter for scripts/differential.cjs. Each JSON line is independent.
+#[path = "../tests/support/oracle.rs"]
+mod oracle;
 use karel_core::language::{CheckedModule, Dialect, compile, parse, xml};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,6 +19,7 @@ fn compare(test: Case) -> Result<Value, Box<dyn std::error::Error>> {
     let checked = CheckedModule::new(parse(&test.source, Dialect::Java)?)?;
     let pascal = checked.render(Dialect::Pascal);
     let mut r = checked.code().run(case.world.clone(), case.budget);
+    oracle::check(checked.module(), case.world.clone(), case.budget, &r)?;
     // The generator only emits snapshot() as a statement. Removing it
     // must not change the world, instruction budget, or control flow.
     if test.source.contains("snapshot();") {

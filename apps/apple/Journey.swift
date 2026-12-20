@@ -26,7 +26,9 @@ struct Journey: View {
     private var stage: Stage { lesson.stage }
     private var frame: FaroFrame? { lesson.frame }
     private var editable: Bool { stage == .refute && !lesson.moved && lesson.step == 0 }
-    private var watching: Bool { lesson.playing || (stage != .practice && lesson.step > 0 && !lesson.ended) }
+    private var watching: Bool {
+        stage != .build && (lesson.playing || (stage != .practice && lesson.step > 0 && !lesson.ended))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -41,9 +43,9 @@ struct Journey: View {
                                 Text("Mochila  \(frame?.bag ?? 0)").monospacedDigit()
                             } icon: { glyph("bag", 23) }
                             Spacer()
-                            if watching {
+                            if watching || (stage == .build && lesson.step > 0) {
                                 Text(frame?.action ?? "").foregroundStyle(Color.brand)
-                            } else if lesson.usedManual {
+                            } else if stage == .practice {
                                 Button { lesson.undo() } label: {
                                     Label("Deshacer", systemImage: "arrow.uturn.backward")
                                 }.disabled(lesson.moves.isEmpty).keyboardShortcut("z", modifiers: .command)
@@ -56,7 +58,6 @@ struct Journey: View {
                         progress
                         if watching {
                             Text("En recorrido").font(.system(size: 28, weight: .bold))
-                            if stage == .build { plan }
                             ProgressView(value: Double(lesson.step), total: Double(max(1,run.frames.count-1)))
                             primary(lesson.playing ? "Pausar" : "Continuar", lesson.playing ? "pause.fill" : "play.fill") {
                                 if lesson.playing { lesson.pause() } else { lesson.play() }
@@ -199,18 +200,81 @@ struct Journey: View {
     }
 
     private var plan: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 8), spacing: 6) {
-            ForEach(0..<max(1,lesson.moves.count), id: \.self) { i in
-                let m = lesson.moves.indices.contains(i) ? lesson.moves[i] : nil
-                Image(systemName: m?.symbol ?? "plus")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(lesson.step == i+1 ? Color.white : Color.brand)
-                    .frame(width: 35, height: 35)
-                    .background(lesson.step == i+1 ? Color.brand : Color.goalTint, in: RoundedRectangle(cornerRadius: 9))
-                    .help(m?.title ?? "Agrega un paso con los botones")
-                    .accessibilityLabel(m?.title ?? "Sin pasos")
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Tu programa").fontWeight(.semibold)
+                Spacer()
+                if let selected = lesson.selectedInstruction {
+                    Button("Quitar paso", systemImage: "trash") { lesson.removeInstruction() }
+                        .font(.system(size: 13, weight: .medium))
+                        .help("Quitar el paso \(selected + 1)")
+                }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 8), spacing: 6) {
+                ForEach(lesson.moves.indices, id: \.self) { index in
+                    let move = lesson.moves[index]
+                    let active = lesson.step == index + 1
+                    let selected = lesson.selectedInstruction == index
+                    Button {
+                        lesson.selectInstruction(index)
+                    } label: {
+                        Image(systemName: move.symbol)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(active ? Color.white : Color.brand)
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .background(active ? Color.brand : Color.goalTint, in: RoundedRectangle(cornerRadius: 9))
+                            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Color.brand : .clear, lineWidth: 2))
+                            .contentShape(Rectangle())
+                    }
+                    .help("Paso \(index + 1) · \(move.title)")
+                    .accessibilityLabel("Paso \(index + 1), \(move.title)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityValue(active ? "Paso mostrado en el tablero" : "")
+                    .disabled(lesson.playing)
+                }
+            }
+            if lesson.moves.isEmpty {
+                Text("Toca una acción para agregar el primer paso.")
+                    .font(.system(size: 13)).foregroundStyle(Color.muted)
+            } else if let selected = lesson.selectedInstruction {
+                Text("Elige una acción para cambiar el paso \(selected + 1).")
+                    .font(.system(size: 13)).foregroundStyle(Color.muted)
+            } else if lesson.step == 0 && !lesson.playing {
+                Text("Selecciona un paso para editarlo.")
+                    .font(.system(size: 13)).foregroundStyle(Color.muted)
             }
         }
+    }
+
+    private var playback: some View {
+        HStack(spacing: 8) {
+            primary(
+                lesson.playing ? "Pausar" : lesson.ended ? "Repetir" : lesson.step == 0 ? "Ejecutar" : "Continuar",
+                lesson.playing ? "pause.fill" : "play.fill"
+            ) {
+                if lesson.playing { lesson.pause() } else { lesson.play() }
+            }.disabled(lesson.moves.isEmpty)
+            playbackButton("Retroceder un paso", "backward.end", enabled: lesson.step > 0) {
+                lesson.stepPlanBackward()
+            }
+            playbackButton("Avanzar un paso", "forward.end", enabled: !lesson.moves.isEmpty && !lesson.playing && !lesson.ended) {
+                lesson.stepPlanForward()
+            }
+            playbackButton("Volver al inicio del programa", "arrow.counterclockwise", enabled: lesson.step > 0) {
+                lesson.rewindPlan()
+            }
+        }
+    }
+
+    private func playbackButton(_ title: String, _ icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 14, weight: .semibold))
+        }
+        .buttonStyle(LessonButton())
+        .frame(width: 40)
+        .disabled(!enabled)
+        .help(title)
+        .accessibilityLabel(title)
     }
 
     @ViewBuilder private var panel: some View {
@@ -221,10 +285,8 @@ struct Journey: View {
         case .build:
             heading("Planea la entrega", "Arma los pasos para llevar el zumbador a la bandera y dejarlo ahí.")
             plan
-            if !lesson.solved {
-                keypad
-                primary("Ejecutar", "play.fill") { lesson.play() }.disabled(lesson.moves.isEmpty)
-            }
+            keypad.disabled(lesson.playing)
+            playback
         case .predict:
             heading("¿Cuántos recogerá?", "Karel sigue la línea. En cada casilla, si hay zumbadores, recoge uno y sigue.")
             if !lesson.solved {

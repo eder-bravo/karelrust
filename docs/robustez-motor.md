@@ -1,5 +1,13 @@
 # Robustez del motor de Karel
 
+## Qué define el comportamiento del motor
+
+KarelRust ejecuta los programas con su propio motor. ReKarel se usa como referencia externa opcional para contrastar resultados. Las aplicaciones y las pruebas nativas de Rust funcionan sin instalar ReKarel ni Node.
+
+La regla de KarelRust es que registrar una captura conserva el flujo del programa y el contador de repeticiones. La captura consume recursos internos y está sujeta a sus límites. La [prueba nativa](../crates/karel-core/tests/generated.rs) comprueba esta regla sin consultar la referencia externa.
+
+Las 314 discrepancias registradas se clasifican como una diferencia de compatibilidad conocida con la versión comparada. La prueba externa estricta sigue informándolas. Una discrepancia nueva requiere revisar el caso concreto, incluso si contiene capturas.
+
 ## Resultado de la campaña
 
 Se probaron los dos perfiles del motor en macOS arm64. El generador usó las semillas 1 a 10 000 en tres variantes emparejadas. Cada semilla genera el programa y su mundo de forma independiente de las semillas anteriores. Los tres grupos comparten estructura y mapas, por lo que sus resultados se informan por separado.
@@ -84,3 +92,16 @@ scripts/fuzz-engine.sh 250000 161803
 ```
 
 El corpus que evoluciona se guarda en `fuzz/corpus` y los fallos de libFuzzer en `fuzz/artifacts`. Para que un caso reducido se ejecute siempre con Cargo estable, se guarda en `fuzz/seeds/<objetivo>` junto con una prueba específica si hace falta.
+
+## Comprobación del historial y los archivos binarios
+
+La campaña de esta revisión se reproduce con `scripts/fuzz-engine.sh 25000 73714`. Son cuatro objetivos y 100 000 ejecuciones en total. El objetivo XML también procesa pares MDO/KEC y compara los mundos y las reglas después de escribirlos y leerlos de nuevo. El corpus mutable influye en las entradas que se generan.
+
+Para auditar las divergencias históricas compilá el adaptador y ejecutá el [comparador de capturas](../scripts/check-snapshots.py).
+
+```bash
+cargo build --release --locked -p karel-core --example differential
+python3 scripts/check-snapshots.py
+```
+
+El comparador ejecuta la campaña estricta y contrasta las siete columnas de [la tabla histórica](diferencias-capturas.csv). Compara semillas, instrucciones, número de capturas y resultados de terminación de ambos motores. Una variación exige revisión, incluso cuando el total sigue siendo 314. La prueba estricta de Node conserva su estado de salida fallido cuando existen diferencias. El comparador comprueba estabilidad de esos campos, sin certificar igualdad de todas las casillas ni de cada captura.

@@ -11,14 +11,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::ast::{Cond, NodeId, Program, Stmt};
 use crate::error::ValidationError;
-use crate::world::{Direction, World};
+use crate::world::World;
 
 /// Configurable limits enforced during static program validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidatorConfig {
     /// Maximum allowed statement nesting depth (top-level statements have depth 1).
     pub max_nesting_depth: usize,
-    /// Maximum allowed boolean condition nesting depth (atoms have depth 1).
+    /// Maximum allowed boolean condition nesting depth (atoms have depth 1, hard ceiling 256).
     pub max_condition_depth: usize,
     /// Maximum total number of AST statement nodes.
     pub max_nodes: usize,
@@ -157,24 +157,24 @@ impl CompiledArena {
         loop {
             match frame {
                 EvalFrame::Eval(idx) => match self.conds[idx.0 as usize] {
-                    FlatCond::FrontIsClear => last = world.is_front_clear(),
-                    FlatCond::FrontIsBlocked => last = !world.is_front_clear(),
-                    FlatCond::LeftIsClear => last = world.is_left_clear(),
-                    FlatCond::LeftIsBlocked => last = !world.is_left_clear(),
-                    FlatCond::RightIsClear => last = world.is_right_clear(),
-                    FlatCond::RightIsBlocked => last = !world.is_right_clear(),
-                    FlatCond::NextToBeeper => last = world.beepers_at_karel().is_positive(),
-                    FlatCond::NotNextToBeeper => last = world.beepers_at_karel().is_zero(),
-                    FlatCond::AnyBeepersInBeeperBag => last = world.karel_bag().is_positive(),
-                    FlatCond::NoBeepersInBeeperBag => last = world.karel_bag().is_zero(),
-                    FlatCond::FacingNorth => last = world.karel_dir() == Direction::North,
-                    FlatCond::FacingEast => last = world.karel_dir() == Direction::East,
-                    FlatCond::FacingSouth => last = world.karel_dir() == Direction::South,
-                    FlatCond::FacingWest => last = world.karel_dir() == Direction::West,
-                    FlatCond::NotFacingNorth => last = world.karel_dir() != Direction::North,
-                    FlatCond::NotFacingEast => last = world.karel_dir() != Direction::East,
-                    FlatCond::NotFacingSouth => last = world.karel_dir() != Direction::South,
-                    FlatCond::NotFacingWest => last = world.karel_dir() != Direction::West,
+                    FlatCond::FrontIsClear => last = world.classic_sensor(0),
+                    FlatCond::FrontIsBlocked => last = world.classic_sensor(1),
+                    FlatCond::LeftIsClear => last = world.classic_sensor(2),
+                    FlatCond::LeftIsBlocked => last = world.classic_sensor(3),
+                    FlatCond::RightIsClear => last = world.classic_sensor(4),
+                    FlatCond::RightIsBlocked => last = world.classic_sensor(5),
+                    FlatCond::NextToBeeper => last = world.classic_sensor(6),
+                    FlatCond::NotNextToBeeper => last = world.classic_sensor(7),
+                    FlatCond::AnyBeepersInBeeperBag => last = world.classic_sensor(8),
+                    FlatCond::NoBeepersInBeeperBag => last = world.classic_sensor(9),
+                    FlatCond::FacingNorth => last = world.classic_sensor(10),
+                    FlatCond::FacingSouth => last = world.classic_sensor(11),
+                    FlatCond::FacingEast => last = world.classic_sensor(12),
+                    FlatCond::FacingWest => last = world.classic_sensor(13),
+                    FlatCond::NotFacingNorth => last = world.classic_sensor(14),
+                    FlatCond::NotFacingSouth => last = world.classic_sensor(15),
+                    FlatCond::NotFacingEast => last = world.classic_sensor(16),
+                    FlatCond::NotFacingWest => last = world.classic_sensor(17),
                     FlatCond::Not(inner) => {
                         stack.push(EvalFrame::FinishNot);
                         stack.push(EvalFrame::Eval(inner));
@@ -287,7 +287,7 @@ pub struct ValidatedProgram {
 
 #[derive(Debug)]
 struct ValidatedInner {
-    program: Program,
+    program: crate::discard::OwnedProgram,
     arena: CompiledArena,
     stats: ProgramStats,
 }
@@ -300,7 +300,7 @@ impl ValidatedProgram {
 
     /// Returns the original validated [`Program`] AST.
     pub fn program(&self) -> &Program {
-        &self.inner.program
+        &self.inner.program.0
     }
 
     /// Returns static metrics collected during validation.
@@ -318,6 +318,12 @@ pub fn validate_program(
     program: Program,
     config: ValidatorConfig,
 ) -> Result<ValidatedProgram, ValidationError> {
+    let program = crate::discard::OwnedProgram(program);
+    // Branch events contain an owned Cond, including recursive clone/drop.
+    let config = ValidatorConfig {
+        max_condition_depth: config.max_condition_depth.min(256),
+        ..config
+    };
     let mut arena = CompiledArena {
         stmts: Vec::new(),
         seq_children: Vec::new(),
@@ -348,10 +354,10 @@ pub fn validate_program(
         WhileBody(StmtIdx),
     }
 
-    check_index(program.body.len(), None)?;
-    let mut root_children = vec![StmtIdx(0); program.body.len()];
+    check_index(program.0.body.len(), None)?;
+    let mut root_children = vec![StmtIdx(0); program.0.body.len()];
     let mut stack: Vec<StmtTask<'_>> = Vec::new();
-    for (i, stmt) in program.body.iter().enumerate().rev() {
+    for (i, stmt) in program.0.body.iter().enumerate().rev() {
         stack.push(StmtTask {
             stmt,
             depth: 1,

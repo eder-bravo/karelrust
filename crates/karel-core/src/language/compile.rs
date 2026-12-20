@@ -18,7 +18,7 @@ struct Loop {
     continues: Vec<usize>,
 }
 
-fn check_name(name: &str, line: u32) -> Result<()> {
+pub(super) fn check_name(name: &str, line: u32) -> Result<()> {
     if name.len() > 256
         || !name.starts_with(|c: char| c == '_' || c.is_alphabetic())
         || !name
@@ -93,6 +93,7 @@ pub(super) fn link(module: &Module) -> Result<Image> {
             entry: b.here(),
             argc,
             memory: argc.max(1),
+            adjusted_param: None,
         });
         b.params = &f.params;
         b.param_index.clear();
@@ -113,25 +114,68 @@ pub(super) fn link(module: &Module) -> Result<Image> {
         if !returns {
             b.emit(Op::Return);
         }
+        // A pure leaf containing just return succ(param) or pred(param).
+        // Keep the scalar instructions for faults, limits and debugging.
+        let target = b.image.targets.last_mut().unwrap();
+        if let [param, add, ret] = &b.image.ops[target.entry as usize..]
+            && param.op == Op::Param
+            && add.op == Op::Add
+            && ret.op == Op::Return
+        {
+            target.adjusted_param = Some(param.arg as u8);
+        }
     }
     Ok(b.image)
 }
 impl Linker<'_> {
     fn emit(&mut self, op: impl Into<Instruction>) -> usize {
         let i = self.image.ops.len();
-        self.image.ops.push(op.into());
+        // Unary operators are emitted immediately after their operand.
+        // Retain both instructions for scalar stepping and budget boundaries.
+        let op = op.into();
+        if matches!(op.op, Op::Zero | Op::Add)
+            && let Some(prev) = self.image.ops.last_mut()
+            && prev.op == Op::Param
+        {
+            prev.extra = if op.op == Op::Zero {
+                Instruction::PARAM_ZERO
+            } else {
+                Instruction::PARAM_ADD
+            };
+        }
+        self.image.ops.push(op);
         self.image.lines.push(self.line);
         i
+    }
+    // Only Read uses this hint. Keep Branch in the image so that the
+    // debugger and tight operation budgets can still execute it separately.
+    fn branch(&mut self, test: usize, target: u32) -> Instruction {
+        let move_follows = self
+            .image
+            .ops
+            .get(test + 1)
+            .is_some_and(|i| i.op == Op::Move && i.start);
+        let prev = &mut self.image.ops[test - 1];
+        if prev.op == Op::Read {
+            // Offset from Branch. Zero disables fusion for long jumps.
+            prev.extra = u16::try_from(target - test as u32).unwrap_or_default();
+            if prev.arg == 0 && prev.extra != 0 && move_follows {
+                prev.op = Op::FrontMove;
+            }
+        }
+        Op::Branch.arg(target)
     }
     fn here(&self) -> u32 {
         self.image.ops.len() as u32
     }
+    #[inline]
     fn check(&self, d: usize) -> Result<()> {
         if d > DEPTH || self.image.ops.len() > NODES * 4 {
             return err(self.line, "program too complex");
         }
         Ok(())
     }
+    #[inline]
     fn value(&mut self, e: &Expr, t: Type, d: usize) -> Result<()> {
         let got = self.expr(e, d)?;
         if got != t {
@@ -238,6 +282,11 @@ impl Linker<'_> {
                 self.value(a, Type::Bool, d + 1)?;
                 let i = self.emit(Op::Jump);
                 self.value(b, Type::Bool, d + 1)?;
+                let prev = &mut self.image.ops[i - 1];
+                if prev.op == Op::Read && prev.arg < 18 {
+                    prev.op = Op::ReadShort;
+                    prev.extra = u16::from(name == "||");
+                }
                 self.image.ops[i] = Op::Short.arg(self.here()).extra(u16::from(name == "||"));
             }
             ("==" | "<" | "<=", [a, b]) => {
@@ -276,7 +325,7 @@ impl Linker<'_> {
                     let test = self.emit(Op::Jump);
                     let a = self.block(yes, d + 1)?;
                     let skip = no.map(|_| self.emit(Op::Jump));
-                    self.image.ops[test] = Op::Branch.arg(self.here());
+                    self.image.ops[test] = self.branch(test, self.here());
                     let b = self.block(no.unwrap_or_default(), d + 1)?;
                     returns |= a && b;
                     if let Some(i) = skip {
@@ -317,7 +366,7 @@ impl Linker<'_> {
                         };
                         Op::Count.arg(end).extra(rotations)
                     } else {
-                        Op::Branch.arg(end)
+                        self.branch(test, end)
                     };
                     if repeat {
                         self.emit(Op::Drop);

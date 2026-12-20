@@ -755,3 +755,7 @@ fn turn_cost(program: &ValidatedProgram, body: StmtIdx, count: u32) -> Option<(u
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/internal/vm.rs"]
+mod acceptance;

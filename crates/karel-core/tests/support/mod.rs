@@ -85,6 +85,35 @@ pub fn source(data: &[u8]) {
 }
 
 pub fn xml(data: &[u8]) {
+    if data.starts_with(b"KAREL OMI.") {
+        // Binary corpus entries concatenate an MDO with an optional KEC.
+        let _ = legacy::import(data, None);
+        if data.len() >= 30 {
+            let word = |i| usize::from(u16::from_le_bytes([data[i], data[i + 1]]));
+            let end = 30 + 6 * (word(24) + word(26));
+            if let Some((world, settings)) = data.split_at_checked(end) {
+                if let Ok(w) = legacy::read_world(world) {
+                    if w.width() <= 100 && w.height() <= 100 {
+                        assert_eq!(
+                            legacy::read_world(&legacy::write_world(&w).unwrap()).unwrap(),
+                            w
+                        );
+                    }
+                    if let Ok(rules) = legacy::Rules::decode(&w, settings) {
+                        assert_eq!(
+                            legacy::Rules::decode(&w, &rules.encode(&w).unwrap()).unwrap(),
+                            rules
+                        );
+                    }
+                }
+                if let Ok(case) = legacy::import(world, (!settings.is_empty()).then_some(settings))
+                {
+                    assert_eq!(xml::input_strict(&case.to_xml()).unwrap(), case);
+                }
+            }
+        }
+        return;
+    }
     let Ok(s) = std::str::from_utf8(data) else {
         return;
     };

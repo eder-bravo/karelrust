@@ -4,6 +4,8 @@
 
 Al abrir Karel en Mac, **Explora** permite avanzar, girar a la izquierda, recoger y dejar un zumbador. La sugerencia cambia según la posición, la orientación y la mochila. Puedes pasar a **Construye** cuando quieras. Allí preparas una secuencia de hasta 16 instrucciones antes de ejecutarla.
 
+En **Construye**, selecciona un paso y toca una acción para sustituirlo. También puedes quitar el paso seleccionado. Usa los controles junto a **Ejecutar** para avanzar, retroceder o volver al inicio del programa. El paso que ves en el tablero queda resaltado. Cuando corriges una acción, el tablero vuelve al inicio para que puedas probar el plan actualizado.
+
 En **Predice** estimas el resultado de una regla. En **Refuta** seleccionas un zumbador y después otra casilla de la ruta. En **Repara** pruebas una regla en tu mapa y en otro con un zumbador en la meta. **Audita** presenta dos soluciones en orden aleatorio. Basta un fallo reproducible para rechazar una solución. Para aceptarla en los tres mapas hay que superar las tres pruebas.
 
 El menú **Recorrido** permite cambiar de actividad o abrir **Ruta del faro · libre**. El progreso se conserva durante la sesión. Tras compilar para macOS, ejecuta `scripts/test-journey.sh` para comprobar el flujo con Rust y los enlaces Swift.

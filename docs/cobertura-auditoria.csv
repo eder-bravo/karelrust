@@ -1,0 +1,17 @@
+source,lines_hit,lines,branches_hit,branches,line_pct,branch_pct
+ast.rs,69,69,0,0,100.0,
+discard.rs,38,38,10,10,100.0,100.0
+history.rs,109,110,39,40,99.09,97.5
+limits.rs,22,22,0,0,100.0,
+session.rs,141,147,17,18,95.92,94.44
+validator.rs,340,355,41,50,95.77,82.0
+vm.rs,494,508,102,116,97.24,87.93
+world.rs,543,550,109,114,98.73,95.61
+language/compile.rs,304,305,125,130,99.67,96.15
+language/legacy.rs,278,288,71,76,96.53,93.42
+language/machine.rs,619,644,220,260,96.12,84.62
+language/mod.rs,65,65,4,4,100.0,100.0
+language/parse.rs,371,373,193,194,99.46,99.48
+language/print.rs,232,235,73,74,98.72,98.65
+language/xml.rs,1152,1192,284,310,96.64,91.61
+TOTAL,4777,4901,1288,1396,97.47,92.26

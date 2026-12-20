@@ -1,6 +1,7 @@
 use super::*;
+use crate::history::{History, Record};
 use crate::{BeeperCount, Coord, Counters, Direction, RuntimeErrorKind, World};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -90,6 +91,13 @@ struct State {
     calls: Vec<Frame>,
     memory: usize,
 }
+// For OR, a true left operand determines the result. For AND, a false
+// one does. Keep exactly that operand when skipping the right expression.
+#[inline(always)]
+fn short_circuits(value: i32, is_or: u16) -> bool {
+    (value != 0) == (is_or != 0)
+}
+
 fn number(n: BeeperCount) -> i32 {
     n.as_finite()
         .filter(|v| *v <= MAX as u32)
@@ -97,8 +105,7 @@ fn number(n: BeeperCount) -> i32 {
 }
 const _: () = assert!(std::mem::size_of::<Frame>() == 16);
 
-#[cold]
-#[inline(never)]
+#[inline(always)]
 fn rotate_batch(
     w: &mut World,
     c: &mut Counters,
@@ -145,46 +152,52 @@ fn rotate_batch(
     true
 }
 
+#[inline]
+fn charge(used: &mut u64, limit: u64, fault: Fault) -> Result<(), Fault> {
+    *used += 1;
+    if *used > limit { Err(fault) } else { Ok(()) }
+}
+
+#[inline]
+fn adjust(n: i32, delta: i32) -> Result<i32, Fault> {
+    if n == INF {
+        return Ok(n);
+    }
+    let next = n + delta;
+    if next > MAX {
+        return Err(Fault::Overflow);
+    }
+    if next < -MAX {
+        return Err(Fault::Underflow);
+    }
+    Ok(next)
+}
+
+#[inline(always)]
 fn read(w: &World, s: u8) -> Result<i32, Fault> {
-    let yes = match s {
-        0 | 1 => w.is_front_clear(),
-        2 | 3 => w.is_left_clear(),
-        4 | 5 => w.is_right_clear(),
-        6 | 7 => w.beepers_at_karel().is_positive(),
-        8 | 9 => w.karel_bag().is_positive(),
-        10..=17 => {
-            return Ok(i32::from(
-                (w.karel_dir()
-                    == [
-                        Direction::North,
-                        Direction::South,
-                        Direction::East,
-                        Direction::West,
-                    ][(s as usize - 10) % 4])
-                    ^ (s >= 14),
-            ));
-        }
-        18 => return Ok(number(w.karel_bag())),
-        19 => return Ok(number(w.beepers_at_karel())),
+    match s {
+        0..=17 => Ok(i32::from(w.classic_sensor(s))),
+        18 => Ok(number(w.karel_bag())),
+        19 => Ok(number(w.beepers_at_karel())),
         20 | 21 => {
             let p = w.karel_pos();
             let n = if s == 20 { p.y } else { p.x };
             if n > MAX as u32 {
                 return Err(Fault::Overflow);
             }
-            return Ok(n as i32);
+            Ok(n as i32)
         }
-        _ => return Ok(i32::from(s == 22)),
-    };
-    Ok(i32::from(yes ^ (s % 2 == 1)))
+        _ => Ok(i32::from(s == 22)),
+    }
 }
 
 // Values removed or overwritten in a visible step are saved once, top first.
 // Entries pushed and consumed inside that same step never enter the journal.
-#[derive(Default)]
-struct Journal {
-    entries: VecDeque<Undo>,
-    values: VecDeque<i32>,
+type Journal = History<Undo, i32>;
+impl Record for Undo {
+    fn saved(&self) -> usize {
+        self.value_len - self.untouched
+    }
 }
 struct Undo {
     pc: usize,
@@ -205,42 +218,42 @@ struct Undo {
     untouched: usize,
 }
 impl Journal {
+    #[inline(always)]
     fn begin(&mut self, s: &State, limit: usize) {
-        if self.entries.len() == limit {
-            let old = self.entries.pop_front().unwrap();
-            self.values.drain(..old.value_len - old.untouched);
-        }
         let r = &s.report;
         let w = &r.world;
-        self.entries.push_back(Undo {
-            pc: s.pc,
-            after_marker: s.after_marker,
-            line: r.line,
-            counters: r.counters,
-            max_depth: r.max_depth,
-            max_memory: r.max_memory,
-            capture_len: r.captures.len(),
-            memory: s.memory,
-            call_len: s.calls.len(),
-            popped: None,
-            pos: w.karel_pos(),
-            dir: w.karel_dir(),
-            bag: w.karel_bag(),
-            cell: None,
-            value_len: s.values.len(),
-            untouched: s.values.len(),
-        });
+        self.push(
+            Undo {
+                pc: s.pc,
+                after_marker: s.after_marker,
+                line: r.line,
+                counters: r.counters,
+                max_depth: r.max_depth,
+                max_memory: r.max_memory,
+                capture_len: r.captures.len(),
+                memory: s.memory,
+                call_len: s.calls.len(),
+                popped: None,
+                pos: w.karel_pos(),
+                dir: w.karel_dir(),
+                bag: w.karel_bag(),
+                cell: None,
+                value_len: s.values.len(),
+                untouched: s.values.len(),
+            },
+            limit,
+        );
     }
     fn touch(&mut self, v: &[i32], from: usize) {
-        let entry = self.entries.back_mut().unwrap();
-        if from < entry.untouched {
-            self.values
-                .extend(v[from..entry.untouched].iter().rev().copied());
-            entry.untouched = from;
+        if let Some(entry) = self.entries.back()
+            && from < entry.untouched
+            && self.save(&v[from..entry.untouched])
+        {
+            self.entries.back_mut().unwrap().untouched = from;
         }
     }
     fn restore(&mut self, s: &mut State) -> bool {
-        let Some(u) = self.entries.pop_back() else {
+        let Some(u) = self.pop() else {
             return false;
         };
         s.pc = u.pc;
@@ -294,17 +307,23 @@ impl State {
         if self.report.status != Status::Running {
             return;
         }
-        let mut last = self.pc;
-        if let Err(f) = self.dispatch::<STEP>(code, b, &mut last, log) {
+        // Keep the cursor local across the dispatch loop. Commit it on every
+        // exit, including a debugger pause or a failed operation.
+        let mut pc = self.pc;
+        let mut last = pc;
+        if let Err(f) = self.dispatch::<STEP>(code, b, &mut pc, &mut last, log) {
             self.report.status = Status::Failed(f)
         }
+        self.pc = pc;
         self.report.line = code.lines[last];
         self.report.world.flush_cell();
     }
+    #[inline(always)]
     fn dispatch<const STEP: bool>(
         &mut self,
         code: &Image,
         b: &Budget,
+        pc: &mut usize,
         last: &mut usize,
         mut log: Option<&mut Journal>,
     ) -> Result<(), Fault> {
@@ -323,12 +342,12 @@ impl State {
         }
         let mut first = true;
         loop {
-            let ins = code.ops[self.pc];
+            let ins = code.ops[*pc];
             if STEP && !first && ins.boundary() {
                 return Ok(());
             }
             first = false;
-            *last = self.pc;
+            *last = *pc;
             if c.language_instructions >= b.instructions {
                 return Err(Fault::Instructions);
             }
@@ -354,7 +373,7 @@ impl State {
             if matches!(ins.op, Op::Count | Op::Return | Op::Halt) {
                 c.pedagogical_steps += 1
             }
-            self.pc += 1;
+            *pc += 1;
             let op = ins.op;
             if STEP && let Some(log) = log.as_deref_mut() {
                 let consumed = match op {
@@ -373,7 +392,9 @@ impl State {
                     | Op::Next
                     | Op::Drop => 1,
                     Op::Pick | Op::Put => {
-                        log.entries.back_mut().unwrap().cell = Some(w.beepers_at_karel());
+                        if let Some(entry) = log.entries.back_mut() {
+                            entry.cell = Some(w.beepers_at_karel());
+                        }
                         0
                     }
                     _ => 0,
@@ -387,30 +408,25 @@ impl State {
                     r.status = Status::Finished;
                     return Ok(());
                 }
-                Op::Move | Op::Left | Op::Pick | Op::Put => {
-                    let (used, limit, fault) = match op {
-                        Op::Move => {
-                            w.try_move().map_err(Fault::Action)?;
-                            (&mut c.moves, b.moves, Fault::Moves)
-                        }
-                        Op::Left => {
-                            w.turn_left();
-                            (&mut c.turns, b.turns, Fault::Turns)
-                        }
-                        Op::Pick => {
-                            w.transfer(true, MAX as u32).map_err(Fault::Action)?;
-                            (&mut c.picks, b.picks, Fault::Picks)
-                        }
-                        _ => {
-                            w.transfer(false, MAX as u32).map_err(Fault::Action)?;
-                            (&mut c.puts, b.puts, Fault::Puts)
-                        }
-                    };
+                Op::Move => {
+                    w.try_move().map_err(Fault::Action)?;
                     c.language_instructions += 1;
-                    *used += 1;
-                    if *used > limit {
-                        return Err(fault);
-                    }
+                    charge(&mut c.moves, b.moves, Fault::Moves)?;
+                }
+                Op::Left => {
+                    w.turn_left();
+                    c.language_instructions += 1;
+                    charge(&mut c.turns, b.turns, Fault::Turns)?;
+                }
+                Op::Pick => {
+                    w.transfer(true, MAX as u32).map_err(Fault::Action)?;
+                    c.language_instructions += 1;
+                    charge(&mut c.picks, b.picks, Fault::Picks)?;
+                }
+                Op::Put => {
+                    w.transfer(false, MAX as u32).map_err(Fault::Action)?;
+                    c.language_instructions += 1;
+                    charge(&mut c.puts, b.puts, Fault::Puts)?;
                 }
                 Op::Snapshot => {
                     if r.captures.len() >= b.snapshots {
@@ -423,15 +439,115 @@ impl State {
                         counters: *c,
                     })
                 }
-                Op::Load | Op::Read | Op::Param => {
+                Op::FrontMove => {
                     if v.len() >= b.values {
                         return Err(Fault::Values);
                     }
-                    let n = match op {
-                        Op::Load => ins.arg as i32,
-                        Op::Read => read(w, ins.arg as u8)?,
-                        _ => v[self.calls.last().unwrap().base as usize + ins.arg as usize],
-                    };
+                    // A successful frontIsClear followed by a move would
+                    // query the very same edge twice. Execute the pair only
+                    // if the branch, marker and move can all be charged.
+                    if !STEP
+                        && b.operations - c.internal_ops >= 3
+                        && b.instructions - c.language_instructions >= 2
+                    {
+                        c.internal_ops += 1;
+                        c.language_instructions += 1;
+                        if w.try_move().is_ok() {
+                            *last = *pc + 1;
+                            *pc += 2;
+                            c.pedagogical_steps += 1;
+                            c.internal_ops += 2;
+                            c.language_instructions += 1;
+                            charge(&mut c.moves, b.moves, Fault::Moves)?;
+                            // Fold a following unconditional jump only if
+                            // it has no statement marker of its own.
+                            if c.internal_ops < b.operations
+                                && c.language_instructions < b.instructions
+                                && let Some(next) = code.ops.get(*pc)
+                                && next.op == Op::Jump
+                                && !next.start
+                            {
+                                c.internal_ops += 1;
+                                c.language_instructions += 1;
+                                *pc = next.arg as usize;
+                            }
+                        } else {
+                            *pc += usize::from(ins.extra);
+                        }
+                    } else {
+                        v.push(i32::from(w.is_front_clear()));
+                    }
+                }
+                Op::ReadShort => {
+                    if v.len() >= b.values {
+                        return Err(Fault::Values);
+                    }
+                    let n = i32::from(w.classic_sensor(ins.arg as u8));
+                    if !STEP && c.internal_ops < b.operations {
+                        c.internal_ops += 1;
+                        c.language_instructions += 1;
+                        if short_circuits(n, ins.extra) {
+                            v.push(n);
+                            *pc = code.ops[*pc].arg as usize;
+                        } else {
+                            *pc += 1;
+                        }
+                    } else {
+                        v.push(n);
+                    }
+                }
+                Op::Read => {
+                    if v.len() >= b.values {
+                        return Err(Fault::Values);
+                    }
+                    if !STEP && ins.extra != 0 && ins.arg < 18 && c.internal_ops < b.operations {
+                        let yes = w.classic_sensor(ins.arg as u8);
+                        c.internal_ops += 1;
+                        c.language_instructions += 1;
+                        *pc += if yes { 1 } else { usize::from(ins.extra) };
+                    } else {
+                        v.push(read(w, ins.arg as u8)?);
+                    }
+                }
+                Op::Load => {
+                    if v.len() >= b.values {
+                        return Err(Fault::Values);
+                    }
+                    v.push(ins.arg as i32);
+                }
+                Op::Param => {
+                    if v.len() >= b.values {
+                        return Err(Fault::Values);
+                    }
+                    let mut n = v[self.calls.last().unwrap().base as usize + ins.arg as usize];
+                    if !STEP && ins.extra != 0 && c.internal_ops < b.operations {
+                        c.internal_ops += 1;
+                        if ins.extra == Instruction::PARAM_ZERO {
+                            n = i32::from(n == 0);
+                            if c.internal_ops < b.operations {
+                                let next = code.ops[*pc + 1];
+                                if next.op == Op::Branch || next.op == Op::Short {
+                                    c.internal_ops += 1;
+                                    c.language_instructions += 1;
+                                    if next.op == Op::Branch {
+                                        *pc = if n != 0 { *pc + 2 } else { next.arg as usize };
+                                    } else if short_circuits(n, next.extra) {
+                                        v.push(n);
+                                        *pc = next.arg as usize;
+                                    } else {
+                                        *pc += 2;
+                                    }
+                                    continue;
+                                }
+                            }
+                        } else {
+                            debug_assert_eq!(ins.extra, Instruction::PARAM_ADD);
+                            // Faults belong to Add, not the parameter load.
+                            *last = *pc;
+                            n = adjust(n, code.ops[*pc].arg as i32)?;
+                        }
+                        *pc += 1;
+                    }
                     v.push(n);
                 }
                 Op::Not | Op::Zero => {
@@ -445,16 +561,7 @@ impl State {
                 Op::Add => {
                     let delta = ins.arg as i32;
                     let n = v.last_mut().unwrap();
-                    if *n != INF {
-                        let next = *n + delta;
-                        if next > MAX {
-                            return Err(Fault::Overflow);
-                        }
-                        if next < -MAX {
-                            return Err(Fault::Underflow);
-                        }
-                        *n = next;
-                    }
+                    *n = adjust(*n, delta)?;
                 }
                 Op::Eq | Op::Less | Op::Le => {
                     let rhs = v.pop().unwrap();
@@ -466,11 +573,10 @@ impl State {
                     })
                 }
                 Op::Short => {
-                    let truth = ins.extra != 0;
                     let end = ins.arg;
                     c.language_instructions += 1;
-                    if (*v.last().unwrap() != 0) == truth {
-                        self.pc = end as usize
+                    if short_circuits(*v.last().unwrap(), ins.extra) {
+                        *pc = end as usize
                     } else {
                         v.pop();
                     }
@@ -479,13 +585,13 @@ impl State {
                     let to = ins.arg;
                     c.language_instructions += 1;
                     if v.pop() == Some(0) {
-                        self.pc = to as usize
+                        *pc = to as usize
                     }
                 }
                 Op::Jump => {
                     let to = ins.arg;
                     c.language_instructions += 1;
-                    self.pc = to as usize
+                    *pc = to as usize
                 }
                 Op::Count => {
                     c.language_instructions += 1;
@@ -497,7 +603,7 @@ impl State {
                             && rotate_batch(w, c, b, n, ins.extra, 0)
                             && *n == 0)
                     {
-                        self.pc = ins.arg as usize
+                        *pc = ins.arg as usize
                     }
                 }
                 Op::Next => {
@@ -507,7 +613,7 @@ impl State {
                     if *n != INF {
                         *n -= 1
                     }
-                    self.pc = to as usize;
+                    *pc = to as usize;
                 }
                 Op::Drop => {
                     v.pop();
@@ -530,16 +636,37 @@ impl State {
                     if argc > b.arguments as usize {
                         return Err(Fault::Arguments);
                     }
+                    let base = u32::try_from(v.len() - argc).map_err(|_| Fault::Values)?;
+                    // Account for the statement marker, Param, Add and Return.
+                    // Leave faults to the scalar path for exact line attribution.
+                    if !STEP
+                        && let Some(slot) = target.adjusted_param
+                        && c.language_instructions < b.instructions
+                        && b.operations - c.internal_ops >= 4
+                        && v.len() < b.values
+                        && let Ok(value) = adjust(
+                            v[base as usize + usize::from(slot)],
+                            code.ops[target.entry as usize + 1].arg as i32,
+                        )
+                    {
+                        r.max_depth = r.max_depth.max(self.calls.len() + 1);
+                        r.max_memory = r.max_memory.max(memory);
+                        c.internal_ops += 4;
+                        c.pedagogical_steps += 2;
+                        v[base as usize] = value;
+                        v.truncate(base as usize + 1);
+                        continue;
+                    }
                     self.calls.push(Frame {
-                        base: u32::try_from(v.len() - argc).map_err(|_| Fault::Values)?,
+                        base,
                         mem_cost: target.memory,
-                        return_pc: self.pc as u32,
+                        return_pc: *pc as u32,
                         id,
                     });
                     self.memory = memory;
                     r.max_depth = r.max_depth.max(self.calls.len());
                     r.max_memory = r.max_memory.max(memory);
-                    self.pc = target.entry as usize;
+                    *pc = target.entry as usize;
                     if STEP {
                         return Ok(());
                     }
@@ -549,8 +676,11 @@ impl State {
                         r.status = Status::Finished;
                         return Ok(());
                     };
-                    if STEP && let Some(log) = log.as_deref_mut() {
-                        log.entries.back_mut().unwrap().popped = Some(frame)
+                    if STEP
+                        && let Some(log) = log.as_deref_mut()
+                        && let Some(entry) = log.entries.back_mut()
+                    {
+                        entry.popped = Some(frame);
                     }
                     let base = frame.base as usize;
                     if ins.arg != 0 {
@@ -561,7 +691,7 @@ impl State {
                         v.truncate(base)
                     }
                     self.memory -= frame.mem_cost as usize;
-                    self.pc = frame.return_pc as usize;
+                    *pc = frame.return_pc as usize;
                     if STEP {
                         return Ok(());
                     }
@@ -635,18 +765,30 @@ impl Debugger {
     pub fn reset(&mut self) {
         self.paused = false;
         self.state = self.initial.clone();
-        self.journal = Journal::default();
+        self.journal.clear();
     }
     pub fn replace_world(&mut self, world: World) {
         self.initial = State::new(world, !self.code.0.targets.is_empty());
         self.reset()
+    }
+    pub fn history_bytes(&self) -> usize {
+        self.journal.bytes()
+    }
+    pub fn history_byte_limit(&self) -> usize {
+        self.journal.limit()
+    }
+    pub fn set_history_byte_limit(&mut self, bytes: usize) {
+        self.journal.set_limit(bytes);
+    }
+    pub fn history_len(&self) -> usize {
+        self.journal.entries.len()
     }
     pub fn step_forward(&mut self) -> bool {
         if self.report().status != Status::Running {
             return false;
         }
         self.paused = false;
-        let log = if self.history != 0 {
+        let log = if self.history != 0 && self.journal.limit() >= size_of::<Undo>() {
             self.journal.begin(&self.state, self.history);
             Some(&mut self.journal)
         } else {
@@ -706,7 +848,10 @@ impl Debugger {
             return;
         }
         let n = self.state.values.last_mut().unwrap();
-        let keep = self.history.div_ceil(1 + usize::from(ins.extra));
+        let keep = self
+            .history
+            .min(self.journal.limit() / size_of::<Undo>())
+            .div_ceil(1 + usize::from(ins.extra));
         if *n <= 0 || *n == INF || *n as usize <= keep {
             return;
         }
@@ -722,8 +867,37 @@ impl Debugger {
             r.line = self.code.0.lines[self.state.pc];
         }
     }
+    /// Run at most this many debugger steps, respecting the same breakpoints
+    /// as resume. Zero is a no-op. The caller can yield between batches.
+    pub fn run_steps(&mut self, limit: u32) -> u32 {
+        let mut done = 0;
+        while done < limit {
+            if !self.paused && self.at_breakpoint() {
+                self.paused = true;
+                break;
+            }
+            if !self.step_forward() {
+                break;
+            }
+            done += 1;
+        }
+        // Report a breakpoint reached exactly at the end of this batch
+        // before the next request can step past it.
+        if limit != 0 && done == limit {
+            self.paused = self.at_breakpoint();
+        }
+        done
+    }
+    pub fn paused_at_breakpoint(&self) -> bool {
+        self.paused
+    }
+    pub fn can_step_backward(&self) -> bool {
+        !self.journal.entries.is_empty()
+    }
+
     pub fn resume(&mut self) {
-        if self.history == 0 && self.points.is_empty() {
+        if (self.history == 0 || self.journal.limit() < size_of::<Undo>()) && self.points.is_empty()
+        {
             if self.state.after_marker {
                 self.step_forward();
             }
@@ -748,3 +922,7 @@ impl Debugger {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/internal/machine.rs"]
+mod acceptance;
