@@ -49,6 +49,7 @@ pub(super) fn pascal(s: &str) -> Cow<'_, str> {
     };
     Cow::Borrowed(name)
 }
+#[derive(Clone)]
 struct Parser<'a> {
     tail: &'a str,
     current: Cow<'a, str>,
@@ -144,6 +145,20 @@ impl<'a> Parser<'a> {
         } else {
             err(self.line(), format!("expected {x}, got {}", self.word()))
         }
+    }
+    fn take_legacy_void_return(&mut self) -> Result<bool> {
+        if !self.java || self.word() != "(" {
+            return Ok(false);
+        }
+        // A parenthesized return expression still belongs to the ordinary
+        // expression parser, including any operators after the closing paren.
+        let mut after_open = self.clone();
+        after_open.advance()?;
+        if !after_open.take(")")? {
+            return Ok(false);
+        }
+        *self = after_open;
+        Ok(true)
     }
     fn id(&mut self) -> Result<String> {
         if !self
@@ -290,6 +305,7 @@ impl<'a> Parser<'a> {
                     if self.word() == ";"
                         || (!self.java
                             && matches!(self.word(), "fin" | "else" | "termina-ejecucion"))
+                        || self.take_legacy_void_return()?
                     {
                         None
                     } else {
@@ -429,16 +445,14 @@ pub fn parse(source: &str, language: Dialect) -> Result<Module> {
     }
     if !prototypes.is_empty() {
         for f in &module.functions {
-            if let Some(&(arity, result, _)) = prototypes.get(&f.name)
-                && arity == f.params.len()
-                && result == f.result
+            if let Some(&(arity, result, line)) = prototypes.get(&f.name)
+                && (arity != f.params.len() || result != f.result)
             {
-                prototypes.remove(&f.name);
+                return err(line, format!("prototype signature mismatch: {}", f.name));
             }
         }
-        if let Some((_, (_, _, line))) = prototypes.into_iter().next() {
-            return err(line, "unmatched prototype");
-        }
     }
+    // A prototype may be left unused. Only definitions are linked, so calls
+    // to a declaration without a body are still rejected at compile time.
     Ok(module)
 }

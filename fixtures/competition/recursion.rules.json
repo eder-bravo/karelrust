@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "stages": [
+    [
+      { "kind": "position", "at": { "x": 4, "y": 1 } },
+      { "kind": "bag", "count": { "Finite": 3 } },
+      { "kind": "beepers_at", "at": { "x": 2, "y": 1 }, "count": { "Finite": 0 } },
+      { "kind": "beepers_at", "at": { "x": 4, "y": 1 }, "count": { "Finite": 0 } },
+      { "kind": "counter_at_most", "counter": "puts", "max": 0 }
+    ]
+  ]
+}

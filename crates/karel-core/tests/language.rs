@@ -839,13 +839,61 @@ fn prototypes_are_checked_by_name_type_and_arity() {
             .moves,
         2
     );
-    for bad in [
-        "calculo pasos",
-        "condicion pasos(n)",
-        "calculo distancia(n)",
-    ] {
+    for bad in ["calculo pasos", "condicion pasos(n)"] {
         let src = src.replace("prototipo-calculo pasos(n)", &format!("prototipo-{bad}"));
         assert_eq!(parse(&src, Dialect::Pascal).unwrap_err().line, 2);
+    }
+
+    let unused = src.replace(
+        "define-prototipo-calculo pasos(n);",
+        "define-prototipo-calculo distancia(n);\n        define-prototipo-instrucción resuelve(n);",
+    );
+    assert_eq!(
+        compile(&unused, Dialect::Pascal)
+            .unwrap()
+            .run(world(), Budget::default())
+            .counters
+            .moves,
+        2
+    );
+    let undefined = unused.replace("inicia-ejecucion andar;", "inicia-ejecucion resuelve(1);");
+    assert!(parse(&undefined, Dialect::Pascal).is_ok());
+    let error = compile(&undefined, Dialect::Pascal).unwrap_err();
+    assert!(error.message.contains("resuelve"));
+
+    let duplicate = unused.replace(
+        "define-prototipo-instrucción resuelve(n);",
+        "define-prototipo-instruccion andar;",
+    );
+    assert_eq!(
+        parse(&duplicate, Dialect::Pascal).unwrap_err().message,
+        "duplicate prototype"
+    );
+}
+
+#[test]
+fn java_legacy_empty_parentheses_return_preserves_typed_returns() {
+    let bare = java(
+        "void f(){move(); return; turnleft();}
+        bool g(n){return (n) == 2;}
+        program(){if(g(2)) f(); turnoff();}",
+    );
+    let legacy = java(
+        "void f(){move(); return(/* empty */); turnleft();}
+        bool g(n){return (n) == 2;}
+        program(){if(g(2)) f(); turnoff();}",
+    );
+    let report = legacy.run(world(), Budget::default());
+    assert_eq!(report, bare.run(world(), Budget::default()));
+    assert_eq!(report.counters.moves, 1);
+    assert_eq!(report.counters.turns, 0);
+    for source in [
+        "int f() { return(); }",
+        "void f() { return() == 2; }",
+        "void f() { return() turnoff(); }",
+    ] {
+        let source = format!("class program{{ {source} program(){{turnoff();}} }}");
+        assert!(compile(&source, Dialect::Java).is_err(), "{source}");
     }
 }
 

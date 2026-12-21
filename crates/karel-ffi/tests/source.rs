@@ -33,17 +33,17 @@ fn classic_edit_save_translate_debug_and_grade() {
     let expected = include_str!("../../../fixtures/competition/recursion.out");
     let file = open_world_xml(INPUT.into()).unwrap();
     let mut edited = file.clone();
-    edited.world.width = 1000;
+    edited.world.width = 66_015;
     edited.world.height = 1000;
     edited.world.beepers.push(FfiCellBeepers {
-        coord: FfiCoord { x: 1000, y: 1000 },
+        coord: FfiCoord { x: 66_015, y: 1000 },
         count: FfiBeeperCount::Infinite,
     });
     edited.world.walls.push(FfiWallEdge {
-        coord: FfiCoord { x: 999, y: 1000 },
+        coord: FfiCoord { x: 66_014, y: 1000 },
         side: FfiWallSide::East,
     });
-    edited.cells.push(FfiCoord { x: 1000, y: 1000 });
+    edited.cells.push(FfiCoord { x: 66_015, y: 1000 });
     let text = save_world_xml(edited.clone()).unwrap();
     let reopened = open_world_xml(text.clone()).unwrap();
     assert_eq!(reopened.world, edited.world);
@@ -121,7 +121,7 @@ fn classic_rejects_invalid_document_instead_of_losing_settings() {
     };
     assert!(save_world_xml(invalid).is_err());
     let mut invalid = file;
-    invalid.world.width = 1001;
+    invalid.world.width = karel_core::language::xml::WORLD_BOUNDS.max_width + 1;
     assert!(save_world_xml(invalid).is_err());
 }
 

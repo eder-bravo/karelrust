@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 mod compile;
+pub mod judge;
 pub mod legacy;
 mod machine;
 mod parse;

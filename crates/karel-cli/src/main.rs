@@ -1,6 +1,7 @@
 //! Command-line runner for Karel (`karel-cli`).
 //!
 //! Subcommands:
+//! - `karel-cli judge` — evaluate one or more programs with rules on the same world.
 //! - `karel-cli demo faro` — deterministic report of `Ruta del faro` base map,
 //!   real Karel trajectory, defect locations, and exhaustive pass counts.
 //! - `karel-cli verify faro [--json]` — exhaustive `3^9 = 19,683`-map check
@@ -40,6 +41,14 @@ enum Commands {
         expected: Option<std::path::PathBuf>,
         #[arg(long)]
         json: bool,
+    },
+    /// Run successive programs on the same world and evaluate each stage's rules.
+    Judge {
+        input: std::path::PathBuf,
+        #[arg(long)]
+        rules: std::path::PathBuf,
+        #[arg(required = true)]
+        sources: Vec<std::path::PathBuf>,
     },
     /// Write the checked program as Karel Pascal, Java or structured JSON.
     Format {
@@ -275,8 +284,20 @@ enum OutputDialect {
     Java,
     Json,
 }
-use karel_core::language::{self, Dialect, Module, xml};
-use std::path::Path;
+use karel_core::language::{
+    self, Dialect, Module,
+    judge::{Judgment, Rule, Stage, judge},
+    xml,
+};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+};
+
+fn read_case(path: &Path) -> Result<xml::Case, String> {
+    xml::input_from_reader(File::open(path).map_err(|e| e.to_string())?)
+}
+
 fn source(path: &Path) -> Result<Module, String> {
     let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("");
@@ -316,7 +337,7 @@ fn run_file(
     json: bool,
 ) -> Result<String, String> {
     let code = source(file)?.into_code().map_err(|e| e.to_string())?;
-    let case = xml::input(&std::fs::read_to_string(input).map_err(|e| e.to_string())?)?;
+    let case = read_case(input)?;
     let report = code.run(case.world.clone(), case.budget);
     if let Some(path) = expected
         && !case.matches(
@@ -332,6 +353,64 @@ fn run_file(
         case.output(&report)
     }
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JudgeSpec {
+    version: u32,
+    stages: Vec<Vec<Rule>>,
+}
+
+fn judge_files(input: &Path, rules: &Path, sources: &[PathBuf]) -> Result<Judgment, String> {
+    let spec: JudgeSpec = serde_json::from_slice(&std::fs::read(rules).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if spec.version != 1 {
+        return Err(format!("unsupported rule format version {}", spec.version));
+    }
+    if spec.stages.len() != sources.len() {
+        return Err(format!(
+            "expected {} program files for the rule stages, got {}",
+            spec.stages.len(),
+            sources.len()
+        ));
+    }
+    let case = read_case(input)?;
+    let programs = sources
+        .iter()
+        .map(|path| source(path)?.into_code().map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let stages = programs
+        .iter()
+        .zip(&spec.stages)
+        .map(|(code, rules)| Stage {
+            code,
+            budget: case.budget,
+            rules,
+        })
+        .collect::<Vec<_>>();
+    judge(&case.world, &stages).map_err(|e| e.to_string())
+}
+
+fn write_judgment(judgment: Result<Judgment, String>) -> ExitCode {
+    match judgment.and_then(|value| {
+        let out = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+        Ok((out, value.passed))
+    }) {
+        Ok((out, passed)) => {
+            println!("{out}");
+            if passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn write_result(r: Result<String, String>) -> ExitCode {
     match r {
         Ok(s) => {
@@ -353,6 +432,11 @@ fn main() -> ExitCode {
             expected,
             json,
         } => write_result(run_file(&source, &input, expected.as_deref(), json)),
+        Commands::Judge {
+            input,
+            rules,
+            sources,
+        } => write_judgment(judge_files(&input, &rules, &sources)),
         Commands::Format { source, dialect } => write_result(format_file(&source, dialect)),
         Commands::Demo { mission } => match mission {
             DemoMission::Faro => cmd_demo_faro(),

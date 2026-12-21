@@ -347,6 +347,7 @@ dependencies = [
  "clap",
  "karel-core",
  "karel-lessons",
+ "serde",
  "serde_json",
 ]
 

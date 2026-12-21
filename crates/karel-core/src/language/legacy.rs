@@ -1,12 +1,13 @@
 //! Binary Karel OMI worlds, evaluation rules and explicit XML projection.
 //! Format reference: https://github.com/omegaup/karel.js/blob/main/js/karel.js
-use super::{
-    Budget,
-    xml::{Case, WORLD_BOUNDS},
-};
-use super::{Code, Status};
-use crate::{BeeperCount, Coord, Direction, Direction::*, World};
+use super::{Budget, Code, Status, xml::Case};
+use crate::{BeeperCount, Coord, Direction, Direction::*, World, WorldBounds};
 use serde::{Deserialize, Serialize};
+
+const WORLD_BOUNDS: WorldBounds = WorldBounds {
+    max_width: 1000,
+    max_height: 1000,
+};
 
 fn words(bytes: &[u8], header: usize) -> Result<Vec<u16>, String> {
     // Each count is a 16-bit word. Check size before allocating.

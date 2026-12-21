@@ -5,14 +5,19 @@ use roxmltree::{Document, Node, ParsingOptions};
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
+    io::Read,
 };
 type Result<T> = std::result::Result<T, String>;
 
 const MAX_XML_BYTES: usize = 16 * 1024 * 1024;
 const NODES_LIMIT: u32 = 300_000;
+// Count expanded edges before insertion, including overlaps, so repeated
+// segments cannot turn a small file into unbounded work.
+const MAX_WALL_EDGE_INSERTIONS: u32 = 1_000_000;
+/// XML worlds store only occupied cells and internal walls.
 pub const WORLD_BOUNDS: WorldBounds = WorldBounds {
-    max_width: 1000,
-    max_height: 1000,
+    max_width: 100_000,
+    max_height: 100_000,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -366,6 +371,7 @@ fn limits(n: Node<'_, '_>) -> Result<Budget> {
 
 fn add_wall_segment(
     w: &mut World,
+    edges_left: &mut u32,
     x1: Option<&[u8]>,
     y1: Option<&[u8]>,
     x2: Option<&[u8]>,
@@ -386,18 +392,19 @@ fn add_wall_segment(
     if x.max(x2) > w.width() || y.max(y2) > w.height() || (x == x2) == (y == y2) {
         return Err("invalid wall".into());
     }
+    if (x == x2 && (x == 0 || x == w.width())) || (y == y2 && (y == 0 || y == w.height())) {
+        return Ok(());
+    }
+    let length = x.abs_diff(x2) + y.abs_diff(y2);
+    *edges_left = edges_left
+        .checked_sub(length)
+        .ok_or("too many expanded wall edges")?;
     if x == x2 {
-        if x == 0 || x == w.width() {
-            return Ok(());
-        }
         for row in y.min(y2) + 1..=y.max(y2) {
             w.add_wall(Coord::new(x, row), Direction::East)
                 .map_err(|e| e.to_string())?;
         }
     } else {
-        if y == 0 || y == w.height() {
-            return Ok(());
-        }
         for col in x.min(x2) + 1..=x.max(x2) {
             w.add_wall(Coord::new(col, y), Direction::North)
                 .map_err(|e| e.to_string())?;
@@ -406,9 +413,10 @@ fn add_wall_segment(
     Ok(())
 }
 
-fn wall(w: &mut World, n: Node<'_, '_>) -> Result<()> {
+fn wall(w: &mut World, edges_left: &mut u32, n: Node<'_, '_>) -> Result<()> {
     add_wall_segment(
         w,
+        edges_left,
         opt_attr(n, "x1").map(str::as_bytes),
         opt_attr(n, "y1").map(str::as_bytes),
         opt_attr(n, "x2").map(str::as_bytes),
@@ -837,6 +845,7 @@ impl<'a> Scanner<'a> {
         if self_closing {
             return Ok((world_name, w));
         }
+        let mut edges_left = MAX_WALL_EDGE_INSERTIONS;
         loop {
             match self.next_child_tag()? {
                 NextTag::Close => {
@@ -878,7 +887,7 @@ impl<'a> Scanner<'a> {
                     let sc = self.parse_attrs(|k, v| {
                         ci_attrs!(k, v; 0: b"x1" => x1, 1: b"y1" => y1, 2: b"x2" => x2, 3: b"y2" => y2)
                     })?;
-                    add_wall_segment(&mut w, x1, y1, x2, y2)?;
+                    add_wall_segment(&mut w, &mut edges_left, x1, y1, x2, y2)?;
                     self.finish_empty(b"</pared>", sc)?;
                 }
                 NextTag::Open(name) => {
@@ -1128,6 +1137,7 @@ fn read_dom(s: &str, strict: bool) -> Result<Case> {
     .map_err(|e| e.to_string())?;
     let mut cells = BTreeSet::new();
     let mut dump_mask = 0u16;
+    let mut edges_left = MAX_WALL_EDGE_INSERTIONS;
     for n in m.children().filter(Node::is_element) {
         match n.tag_name().name() {
             "monton" | "posicionDump" => {
@@ -1145,7 +1155,7 @@ fn read_dom(s: &str, strict: bool) -> Result<Case> {
                     cells.insert(c);
                 }
             }
-            "pared" => wall(&mut w, n)?,
+            "pared" => wall(&mut w, &mut edges_left, n)?,
             name => return Err(format!("unsupported world element {name}")),
         }
     }
@@ -1176,6 +1186,20 @@ fn read_dom(s: &str, strict: bool) -> Result<Case> {
 pub fn input(s: &str) -> Result<Case> {
     read(s, false)
 }
+
+/// Read at most one byte beyond the XML size limit to detect oversized files.
+pub fn input_from_reader(reader: impl Read) -> Result<Case> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_XML_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_XML_BYTES {
+        return Err("XML too large".into());
+    }
+    input(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
+}
+
 /// For authoring: report out-of-bounds coordinates instead of clipping them.
 pub fn input_strict(s: &str) -> Result<Case> {
     read(s, true)
@@ -1258,13 +1282,36 @@ fn write_beeper_lines(
     }
 }
 
+fn write_wall_runs(s: &mut String, edges: impl Iterator<Item = (u32, u32)>, side: WallSide) {
+    let mut edges = edges.peekable();
+    while let Some((fixed, first)) = edges.next() {
+        let mut last = first;
+        while let Some(next) = last.checked_add(1)
+            && edges.next_if_eq(&(fixed, next)).is_some()
+        {
+            last = next;
+        }
+        let (x, y, end) = match side {
+            WallSide::East => (fixed, first - 1, r#"" y2=""#),
+            WallSide::North => (first - 1, fixed, r#"" x2=""#),
+        };
+        s.push_str(r#"<pared x1=""#);
+        push_u32(s, x);
+        s.push_str(r#"" y1=""#);
+        push_u32(s, y);
+        s.push_str(end);
+        push_u32(s, last);
+        s.push_str(r#""/>"#);
+    }
+}
+
 impl Case {
     pub fn to_xml(&self) -> String {
         let w = &self.world;
         let b = &self.budget;
         let cap = 420
             + w.all_beepers().len() * 44
-            + w.all_walls().len() * 36
+            + w.all_walls().len().min(4096) * 36
             + self.cells.len() * 34
             + self.dumps.len() * 32;
         let mut s = String::with_capacity(cap);
@@ -1304,29 +1351,21 @@ impl Case {
             push_amount(&mut s, *n);
             s.push_str(r#""/>"#);
         }
-        for edge in w.all_walls() {
-            let Coord { x, y } = edge.coord;
-            match edge.side {
-                WallSide::East => {
-                    s.push_str(r#"<pared x1=""#);
-                    push_u32(&mut s, x);
-                    s.push_str(r#"" y1=""#);
-                    push_u32(&mut s, y - 1);
-                    s.push_str(r#"" y2=""#);
-                    push_u32(&mut s, y);
-                    s.push_str(r#""/>"#);
-                }
-                WallSide::North => {
-                    s.push_str(r#"<pared x1=""#);
-                    push_u32(&mut s, x - 1);
-                    s.push_str(r#"" y1=""#);
-                    push_u32(&mut s, y);
-                    s.push_str(r#"" x2=""#);
-                    push_u32(&mut s, x);
-                    s.push_str(r#""/>"#);
-                }
-            }
-        }
+        let east = w.all_walls().iter().filter_map(|edge| {
+            (edge.side == WallSide::East).then_some((edge.coord.x, edge.coord.y))
+        });
+        write_wall_runs(&mut s, east, WallSide::East);
+        // Walls are stored in column order. Sort the horizontal edges by row
+        // so a long segment stays compact when the document is saved again.
+        let mut north: Vec<_> = w
+            .all_walls()
+            .iter()
+            .filter_map(|edge| {
+                (edge.side == WallSide::North).then_some((edge.coord.y, edge.coord.x))
+            })
+            .collect();
+        north.sort_unstable();
+        write_wall_runs(&mut s, north.into_iter(), WallSide::North);
         for c in &self.cells {
             s.push_str(r#"<posicionDump x=""#);
             push_u32(&mut s, c.x);
@@ -1585,6 +1624,124 @@ mod tests {
     use super::*;
 
     const BASE: &str = include_str!("../../../../fixtures/competition/recursion.in");
+
+    #[test]
+    fn large_sparse_worlds_keep_full_coordinates_and_bilateral_walls() {
+        let xml = r#"<ejecucion version="1.1"><mundos>
+            <mundo ancho="66015" alto="66016">
+                <pared x1="66014" y1="66016" y2="66015"/>
+                <pared x1="66015" y1="66015" x2="0"/>
+                <monton x="66015" y="66015" zumbadores="1"/>
+                <posicionDump x="66015" y="66015"/>
+            </mundo></mundos><programas>
+                <programa xKarel="66014" yKarel="66015" direccionKarel="ESTE" mochilaKarel="0">
+                    <despliega tipo="UNIVERSO"/>
+                </programa>
+            </programas></ejecucion>"#;
+        let Ok(case) = read_fast(xml, true) else {
+            panic!("large map was not accepted by the XML scanner");
+        };
+        assert_eq!(case, read_dom(xml, true).unwrap());
+        assert_eq!(case, input_from_reader(xml.as_bytes()).unwrap());
+        let rendered = case.to_xml();
+        assert_eq!(rendered.matches("<pared ").count(), 2);
+        assert_eq!(case, input_strict(&rendered).unwrap());
+        assert!(
+            case.world
+                .is_blocked(Coord::new(66014, 66016), Direction::East)
+        );
+        assert!(
+            case.world
+                .is_blocked(Coord::new(66015, 66016), Direction::West)
+        );
+        assert!(
+            case.world
+                .is_blocked(Coord::new(66015, 66015), Direction::North)
+        );
+        assert!(
+            case.world
+                .is_blocked(Coord::new(66015, 66016), Direction::South)
+        );
+        let code = compile(
+            "class program{program(){move();pickbeeper();putbeeper();turnoff();}}",
+            Dialect::Java,
+        )
+        .unwrap();
+        let report = code.run(case.world.clone(), case.budget);
+        assert_eq!(report.status, Status::Finished);
+        assert_eq!(report.world.karel_pos(), Coord::new(66015, 66015));
+        let output = case.output(&report).unwrap();
+        assert!(output.contains("(66015) 1 "));
+        assert!(case.matches(&report, &output).unwrap());
+
+        let oversized = xml.replace("66016", "100001");
+        assert!(read_fast(&oversized, true).is_err());
+        assert!(read_dom(&oversized, true).is_err());
+    }
+
+    #[test]
+    fn xml_wall_budget_counts_overlapping_segments_and_ignores_perimeter() {
+        let mut world = World::new_with_bounds(
+            WORLD_BOUNDS.max_width,
+            2,
+            Coord::new(1, 1),
+            Direction::East,
+            BeeperCount::Finite(0),
+            WORLD_BOUNDS,
+        )
+        .unwrap();
+        let mut remaining = 4;
+        let segment_end = Some(b"4".as_slice());
+        add_wall_segment(
+            &mut world,
+            &mut remaining,
+            Some(b"0"),
+            Some(b"0"),
+            segment_end,
+            None,
+        )
+        .unwrap();
+        assert_eq!(remaining, 4);
+        add_wall_segment(
+            &mut world,
+            &mut remaining,
+            Some(b"0"),
+            Some(b"1"),
+            segment_end,
+            None,
+        )
+        .unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(world.all_walls().len(), 4);
+        assert_eq!(
+            add_wall_segment(
+                &mut world,
+                &mut remaining,
+                Some(b"0"),
+                Some(b"1"),
+                segment_end,
+                None
+            ),
+            Err("too many expanded wall edges".into()),
+        );
+        assert_eq!(world.all_walls().len(), 4);
+    }
+
+    #[test]
+    fn xml_reader_does_not_read_past_the_size_limit() {
+        struct Spaces(usize);
+        impl Read for Spaces {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += out.len();
+                assert!(self.0 <= MAX_XML_BYTES + 1);
+                out.fill(b' ');
+                Ok(out.len())
+            }
+        }
+        let mut spaces = Spaces(0);
+        assert_eq!(input_from_reader(&mut spaces), Err("XML too large".into()));
+        assert_eq!(spaces.0, MAX_XML_BYTES + 1);
+    }
 
     fn assert_fast_matches_dom(xml: &str, expect_fast_hit: bool) {
         for strict in [false, true] {
