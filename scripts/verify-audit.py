@@ -4,6 +4,7 @@ import hashlib
 import math
 from pathlib import Path
 import statistics
+import subprocess
 from collections import Counter, defaultdict
 
 root = Path(__file__).resolve().parents[1]
@@ -48,22 +49,51 @@ def benchmark(label, rounds):
         adjusted = max(adjusted, min(1.0, (len(table) - i) * p))
         require(math.isclose(adjusted, float(row["holm_p"])), name)
         if ratio > 1.03 and adjusted < 0.05:
-            if label == "final":
+            if label in ("final", "transferencias"):
                 raise SystemExit(f"Regresión por revisar en {name}")
             print("Señal histórica", label, name)
     print(label, rounds * len(samples), "pares verificados")
 
 
+def manifest(name):
+    entries = {}
+    for line in (root / "docs" / (name + ".sha256")).read_text().splitlines():
+        expected, path = line.split("  ", 1)
+        require(path not in entries, path)
+        entries[path] = expected
+    return entries
+
+
 def main():
-    for line in (root / "docs/auditoria.sha256").read_text().splitlines():
-        expected, name = line.split("  ", 1)
-        require(hashlib.sha256((root / name).read_bytes()).hexdigest() == expected,
-                f"El archivo cambió desde la auditoría. Revisá {name}")
+    original = manifest("auditoria")
+    current = manifest("transferencias")
+    require(original.keys() <= current.keys(), "Faltan archivos de referencia")
+    for path, expected in current.items():
+        require(hashlib.sha256((root / path).read_bytes()).hexdigest() == expected,
+                f"El archivo cambió desde la revisión. Revisá {path}")
+    revision = "1a54b2a5a93227a23d64341754695aea95045413"
+    historical = {}
+    available = subprocess.run(["git", "cat-file", "-e", revision], cwd=root,
+                               stderr=subprocess.DEVNULL).returncode == 0
+    if not available:
+        print("Sin el commit original, solo se verifican las fuentes actuales y las tablas.")
+    for path, expected in original.items():
+        if current[path] == expected:
+            continue
+        require(not path.startswith("docs/"), f"Cambió la tabla histórica {path}")
+        if available:
+            data = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=root)
+            require(hashlib.sha256(data).hexdigest() == expected, path)
+            historical[path] = data.decode()
     rules = rows("reglas-auditoria")
     for rule in rules:
-        lines = (root / rule["file"]).read_text().splitlines()
-        signature = lines[int(rule["line"]) - 1].strip()
-        require(signature.startswith(f'fn {rule["test"]}('), rule["test"])
+        path = rule["file"]
+        text = (root / path).read_text()
+        signature = f'fn {rule["test"]}('
+        require(signature in text, rule["test"])
+        if available:
+            lines = historical.get(path, text).splitlines()
+            require(lines[int(rule["line"]) - 1].strip().startswith(signature), rule["test"])
     print(len(rules), "referencias de pruebas localizadas")
     mutations = rows("mutaciones-auditoria")
     ids = {(r["file"], r["line"], r["column"], r["mutation"]) for r in mutations}
@@ -75,11 +105,26 @@ def main():
     score = counts["caught"] / (len(ids) - counts["unviable"])
     print(counts, f"{score:.2%}")
     require(score >= .90, "Detección inferior al 90 %")
-    *sources, total = rows("cobertura-auditoria")
-    for field in ("lines_hit", "lines", "branches_hit", "branches"):
-        require(sum(int(r[field]) for r in sources) == int(total[field]), field)
-    for group, threshold in (("lines", .95), ("branches", .90)):
-        require(int(total[group + "_hit"]) / int(total[group]) >= threshold, group)
+    for label in ("auditoria", "transferencias"):
+        *sources, total = rows("cobertura-" + label)
+        for field in ("lines_hit", "lines", "branches_hit", "branches"):
+            require(sum(int(r[field]) for r in sources) == int(total[field]), field)
+        for group, threshold in (("lines", .95), ("branches", .90)):
+            require(int(total[group + "_hit"]) / int(total[group]) >= threshold, group)
+    judge = rows("mutaciones-juez")
+    require(len({m["mutation"] for m in judge}) == len(judge) == 30, "Mutaciones del juez")
+    require(Counter(m["result"] for m in judge) == {"caught": 25, "unviable": 5},
+            "Revisá los resultados del juez")
+    archive = rows("archivo-transferencias")
+    require(len(archive) == 14 and {(int(r["round"]), r["version"]) for r in archive}
+            == {(i, v) for i in range(1, 8) for v in ("base", "candidate")}, "Archivo OMI")
+    require(all(int(v) > 0 for r in archive for k, v in r.items() if k != "version"),
+            "Tiempos inválidos del archivo OMI")
+    bridge = rows("puente-transferencias")
+    require(len(bridge) == 18 and {(int(r["round"]), r["mode"]) for r in bridge}
+            == {(i, m) for i in range(1, 10) for m in ("json", "incremental")}, "Puente")
+    require(all(int(r["steps"]) == 825 and int(r["ns"]) > 0 for r in bridge), "Pasos del puente")
+    benchmark("transferencias", 50)
     benchmark("auditoria", 25)
     benchmark("confirmacion", 50)
     benchmark("intermedio", 25)

@@ -152,6 +152,71 @@ fn rotate_batch(
     true
 }
 
+#[inline(never)]
+fn count_transfers(w: &mut World, c: &mut Counters, b: &Budget, hint: u16, count: i32) -> i32 {
+    if hint >= Instruction::PICK_BATCH {
+        return transfer_batch(w, c, b, hint == Instruction::PICK_BATCH, Some(count)) as i32;
+    }
+    // A successful pair is an identity, including infinite quantities.
+    // Check the intermediate state before skipping any repetitions.
+    let cell = w.beepers_at_karel();
+    let bag = w.karel_bag();
+    let (src, dst) = if hint == Instruction::PICK_PUT {
+        (cell, bag)
+    } else {
+        (bag, cell)
+    };
+    if src.as_finite().is_some_and(|v| v == 0 || v > MAX as u32)
+        || dst.as_finite().is_some_and(|v| v >= MAX as u32)
+    {
+        return 0;
+    }
+    let n = (count as u64)
+        .min(b.picks - c.picks)
+        .min(b.puts - c.puts)
+        .min((b.operations - c.internal_ops) / 6)
+        .min((b.instructions - c.language_instructions) / 4);
+    c.picks += n;
+    c.puts += n;
+    c.internal_ops += 6 * n;
+    c.language_instructions += 4 * n;
+    c.pedagogical_steps += 3 * n;
+    n as i32
+}
+
+// Counted loops resume after Count. A sensor loop resumes after Read,
+// so the next iteration's marker and read must also have fit.
+#[inline(never)]
+fn transfer_batch(
+    w: &mut World,
+    c: &mut Counters,
+    b: &Budget,
+    pick: bool,
+    count: Option<i32>,
+) -> u64 {
+    let (used, limit) = if pick {
+        (&mut c.picks, b.picks)
+    } else {
+        (&mut c.puts, b.puts)
+    };
+    let cost = if count.is_some() { 4 } else { 6 };
+    let left = b.instructions - c.language_instructions;
+    let max = if let Some(n) = count {
+        (n as u64).min(left / 3)
+    } else {
+        left.saturating_sub(1) / 3
+    };
+    let requested = max
+        .min((b.operations - c.internal_ops) / cost)
+        .min(limit - *used);
+    let n = w.transfer_prefix(pick, MAX as u32, requested);
+    *used += n;
+    c.internal_ops += n * cost;
+    c.language_instructions += n * 3;
+    c.pedagogical_steps += n * 2;
+    n
+}
+
 #[inline]
 fn charge(used: &mut u64, limit: u64, fault: Fault) -> Result<(), Fault> {
     *used += 1;
@@ -303,7 +368,22 @@ impl State {
     }
     // Only linked bytecode can reach this loop. The verifier establishes the
     // arity and type of every stack operation. No Rust recursion at runtime.
-    fn drive<const STEP: bool>(&mut self, code: &Image, b: &Budget, log: Option<&mut Journal>) {
+    // Choose once per run. Programs without eligible loops keep the
+    // ordinary dispatcher with no per-iteration checks for transfers.
+    fn fast(&mut self, code: &Image, b: &Budget) {
+        if code.batch_transfers {
+            self.drive::<false, true>(code, b, None);
+        } else {
+            self.drive::<false, false>(code, b, None);
+        }
+    }
+
+    fn drive<const STEP: bool, const BATCH: bool>(
+        &mut self,
+        code: &Image,
+        b: &Budget,
+        log: Option<&mut Journal>,
+    ) {
         if self.report.status != Status::Running {
             return;
         }
@@ -311,7 +391,8 @@ impl State {
         // exit, including a debugger pause or a failed operation.
         let mut pc = self.pc;
         let mut last = pc;
-        if let Err(f) = self.dispatch::<STEP>(code, b, &mut pc, &mut last, log) {
+        let result = self.dispatch::<STEP, BATCH>(code, b, &mut pc, &mut last, log);
+        if let Err(f) = result {
             self.report.status = Status::Failed(f)
         }
         self.pc = pc;
@@ -319,7 +400,7 @@ impl State {
         self.report.world.flush_cell();
     }
     #[inline(always)]
-    fn dispatch<const STEP: bool>(
+    fn dispatch<const STEP: bool, const BATCH: bool>(
         &mut self,
         code: &Image,
         b: &Budget,
@@ -500,13 +581,21 @@ impl State {
                     if v.len() >= b.values {
                         return Err(Fault::Values);
                     }
+                    if BATCH && ins.arg & Instruction::DRAIN != 0 {
+                        transfer_batch(w, c, b, ins.arg == (6 | Instruction::DRAIN), None);
+                    }
                     if !STEP && ins.extra != 0 && ins.arg < 18 && c.internal_ops < b.operations {
                         let yes = w.classic_sensor(ins.arg as u8);
                         c.internal_ops += 1;
                         c.language_instructions += 1;
                         *pc += if yes { 1 } else { usize::from(ins.extra) };
                     } else {
-                        v.push(read(w, ins.arg as u8)?);
+                        let sensor = if STEP || BATCH {
+                            ins.arg & !Instruction::DRAIN
+                        } else {
+                            ins.arg
+                        };
+                        v.push(read(w, sensor as u8)?);
                     }
                 }
                 Op::Load => {
@@ -596,7 +685,12 @@ impl State {
                 Op::Count => {
                     c.language_instructions += 1;
                     let n = v.last_mut().unwrap();
-                    if *n <= 0
+                    if BATCH && ins.extra >= Instruction::PICK_PUT && *n > 0 && *n != INF {
+                        *n -= count_transfers(w, c, b, ins.extra, *n);
+                        if *n == 0 {
+                            *pc = ins.arg as usize;
+                        }
+                    } else if *n <= 0
                         || (!STEP
                             && ins.extra != 0
                             && *n != INF
@@ -653,8 +747,27 @@ impl State {
                         r.max_memory = r.max_memory.max(memory);
                         c.internal_ops += 4;
                         c.pedagogical_steps += 2;
-                        v[base as usize] = value;
-                        v.truncate(base as usize + 1);
+                        // A comparison against a literal immediately after a
+                        // pure return has room for its temporary: argc >= 1
+                        // and the callee already needed a free value slot.
+                        if b.operations - c.internal_ops >= 3
+                            && let [lit, cmp, test, ..] = &code.ops[*pc..]
+                            && lit.op == Op::Load
+                            && cmp.op == Op::Eq
+                            && test.op == Op::Branch
+                        {
+                            c.internal_ops += 3;
+                            c.language_instructions += 1;
+                            v.truncate(base as usize);
+                            *pc = if value == lit.arg as i32 {
+                                *pc + 3
+                            } else {
+                                test.arg as usize
+                            };
+                        } else {
+                            v[base as usize] = value;
+                            v.truncate(base as usize + 1);
+                        }
                         continue;
                     }
                     self.calls.push(Frame {
@@ -703,7 +816,7 @@ impl State {
 impl Code {
     pub fn run(&self, world: World, budget: Budget) -> Report {
         let mut state = State::new(world, !self.0.targets.is_empty());
-        state.drive::<false>(&self.0, &budget, None);
+        state.fast(&self.0, &budget);
         state.report
     }
     pub fn session(&self, world: World, budget: Budget, history: usize) -> Debugger {
@@ -751,6 +864,9 @@ impl Debugger {
     pub fn breakpoints(&mut self) -> &mut BTreeSet<u32> {
         &mut self.points
     }
+    pub fn stack_depth(&self) -> usize {
+        self.state.calls.len()
+    }
     pub fn stack(&self) -> impl DoubleEndedIterator<Item = Call<'_>> {
         self.state.calls.iter().map(|f| {
             let routine = &self.code.0.routines[f.id as usize];
@@ -794,7 +910,8 @@ impl Debugger {
         } else {
             None
         };
-        self.state.drive::<true>(&self.code.0, &self.budget, log);
+        self.state
+            .drive::<true, false>(&self.code.0, &self.budget, log);
         true
     }
     pub fn step_backward(&mut self) -> bool {
@@ -844,7 +961,7 @@ impl Debugger {
     // Failed budget checks leave every field untouched for scalar execution.
     fn skip_expired_rotations(&mut self) {
         let ins = self.code.0.ops[self.state.pc];
-        if ins.op != Op::Count || ins.extra == 0 {
+        if ins.op != Op::Count || ins.extra == 0 || ins.extra >= Instruction::PICK_PUT {
             return;
         }
         let n = self.state.values.last_mut().unwrap();
@@ -870,6 +987,10 @@ impl Debugger {
     /// Run at most this many debugger steps, respecting the same breakpoints
     /// as resume. Zero is a no-op. The caller can yield between batches.
     pub fn run_steps(&mut self, limit: u32) -> u32 {
+        self.run_steps_observed(limit, |_| {})
+    }
+    /// As run_steps, observing the final state of each visible step.
+    pub fn run_steps_observed(&mut self, limit: u32, mut observe: impl FnMut(&Self)) -> u32 {
         let mut done = 0;
         while done < limit {
             if !self.paused && self.at_breakpoint() {
@@ -879,6 +1000,7 @@ impl Debugger {
             if !self.step_forward() {
                 break;
             }
+            observe(self);
             done += 1;
         }
         // Report a breakpoint reached exactly at the end of this batch
@@ -901,7 +1023,7 @@ impl Debugger {
             if self.state.after_marker {
                 self.step_forward();
             }
-            self.state.drive::<false>(&self.code.0, &self.budget, None);
+            self.state.fast(&self.code.0, &self.budget);
             return;
         }
         if self.points.is_empty() {

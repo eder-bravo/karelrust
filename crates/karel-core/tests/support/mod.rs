@@ -62,6 +62,8 @@ fn check_module(m: Module) {
     let Ok(checked) = CheckedModule::new(m) else {
         return;
     };
+    let encoded = serde_json::to_string(checked.module()).unwrap();
+    assert_eq!(&Module::from_json(&encoded).unwrap(), checked.module());
     let mut expected = check_code(checked.code(), initial(), budget(), 8);
     // Formatting changes physical lines, never the logical result.
     expected.line = 0;
@@ -150,7 +152,9 @@ pub fn json(data: &[u8]) {
             w
         );
     }
-    if let Ok(m) = serde_json::from_slice::<Module>(data) {
+    if let Ok(text) = std::str::from_utf8(data)
+        && let Ok(m) = Module::from_json(text)
+    {
         check_module(m)
     }
     if let Ok(p) = serde_json::from_slice::<Program>(data)

@@ -259,3 +259,134 @@ fn batch_resume_keeps_the_same_reversible_suffix_as_stepping() {
         }
     }
 }
+
+#[test]
+fn transfer_batches_match_every_scalar_cut_and_rewind() {
+    use karel_core::language::{MAX, Status};
+    let max = MAX as u32;
+    for body in [
+        "iterate(7){pickbeeper();putbeeper();}",
+        "iterate(7){putbeeper();pickbeeper();}",
+        "iterate(7)\n pickbeeper();",
+        "iterate(7)\n putbeeper();",
+        "while(nextToABeeper())\n pickbeeper();",
+        "while(anyBeepersInBeeperBag())\n putbeeper();",
+        "iterate(2){iterate(3)putbeeper();while(nextToABeeper())pickbeeper();}",
+        "if(frontIsClear()) { while(nextToABeeper()) pickbeeper(); }",
+    ] {
+        let c = compile(
+            &format!("class program {{program(){{\n{body}\n turnoff();}}}}"),
+            Dialect::Java,
+        )
+        .unwrap();
+        for (cell, bag) in [
+            (Finite(0), Finite(0)),
+            (Finite(3), Finite(4)),
+            (Finite(8), Finite(9)),
+            (Infinite, Infinite),
+            (Finite(max - 2), Infinite),
+            (Infinite, Finite(max - 2)),
+            (Finite(max), Finite(0)),
+            (Finite(0), Finite(max)),
+        ] {
+            let mut w = world();
+            w.set_bag(bag);
+            w.set_beepers(w.karel_pos(), cell).unwrap();
+            for i in 0..64 {
+                let base = Budget {
+                    instructions: 48,
+                    operations: 96,
+                    ..Budget::default()
+                };
+                for b in [
+                    Budget {
+                        instructions: i,
+                        ..base
+                    },
+                    Budget {
+                        operations: i,
+                        ..base
+                    },
+                    Budget {
+                        picks: i % 10,
+                        puts: i % 10,
+                        ..base
+                    },
+                    Budget {
+                        values: (i % 3) as usize,
+                        ..base
+                    },
+                ] {
+                    let fast = c.run(w.clone(), b);
+                    let mut d = c.session(w.clone(), b, 4);
+                    while d.step_forward() {}
+                    assert_eq!(&fast, d.report(), "{body} {b:?} {cell:?} {bag:?}");
+                    assert_ne!(fast.status, Status::Running);
+                    assert!(d.step_backward());
+                    d.resume();
+                    assert_eq!(&fast, d.report());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn large_world_wall_index_is_bilateral_and_copy_on_write() {
+    let mut w = World::new_with_bounds(
+        100,
+        101,
+        Coord::new(1, 1),
+        East,
+        Finite(0),
+        language::xml::WORLD_BOUNDS,
+    )
+    .unwrap();
+    for y in 1..=101 {
+        w.add_wall(Coord::new(99, y), East).unwrap();
+    }
+    let saved = w.clone();
+    for y in 1..=101 {
+        assert!(w.remove_wall(Coord::new(100, y), West).unwrap());
+        assert!(!w.has_internal_wall(Coord::new(99, y), East).unwrap());
+        assert!(saved.has_internal_wall(Coord::new(100, y), West).unwrap());
+    }
+}
+
+#[test]
+fn large_world_json_requires_explicit_bounds() {
+    let bounds = language::xml::WORLD_BOUNDS;
+    let mut w =
+        World::new_with_bounds(66015, 100, Coord::new(66015, 99), West, Infinite, bounds).unwrap();
+    w.add_wall(w.karel_pos(), West).unwrap();
+    w.set_beepers(w.karel_pos(), Infinite).unwrap();
+    let json = serde_json::to_string(&w).unwrap();
+    assert!(serde_json::from_str::<World>(&json).is_err());
+    assert_eq!(World::from_json_with_bounds(&json, bounds).unwrap(), w);
+    assert!(World::from_json_with_bounds(&json, WorldBounds::default()).is_err());
+}
+
+#[test]
+fn adjusted_return_comparison_preserves_exact_limits() {
+    for literal in [1, 2] {
+        let src = format!(
+            "class program {{int f(a,b){{return succ(a);}} program(){{iterate(2){{if(f(1,2)=={literal})turnleft();else move();}}turnoff();}}}}"
+        );
+        let code = compile(&src, Dialect::Java).unwrap();
+        for instructions in 0..16 {
+            for operations in 0..42 {
+                for values in 1..=5 {
+                    let budget = Budget {
+                        instructions,
+                        operations,
+                        values,
+                        ..Budget::default()
+                    };
+                    let mut d = code.session(world(), budget, 0);
+                    while d.step_forward() {}
+                    assert_eq!(code.run(world(), budget), *d.report());
+                }
+            }
+        }
+    }
+}

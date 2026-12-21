@@ -190,3 +190,108 @@ fn binary_document_roundtrip_and_grading() {
     reopened.rules_json = r#"{"moves_typo":5}"#.into();
     assert!(save_legacy(reopened).is_err());
 }
+
+#[test]
+fn structured_code_roundtrips_at_full_language_depth() {
+    for n in [30, 31, 40, 48] {
+        let src = format!(
+            "class program {{program(){{{}move();{}turnoff();}}}}",
+            "if(frontIsClear()){".repeat(n),
+            "}".repeat(n)
+        );
+        let code = KarelCode::new(src, SourceFormat::Java).unwrap();
+        for dialect in [SourceFormat::Pascal, SourceFormat::Java] {
+            let rendered = KarelCode::new(code.render(dialect).unwrap(), dialect).unwrap();
+            let json = rendered.render(SourceFormat::ModuleJson).unwrap();
+            let back = KarelCode::new(json.clone(), SourceFormat::ModuleJson).unwrap();
+            assert_eq!(
+                back.run_xml(INPUT.into()).unwrap(),
+                code.run_xml(INPUT.into()).unwrap()
+            );
+            assert!(KarelCode::new(format!("{json}[]"), SourceFormat::ModuleJson).is_err());
+        }
+    }
+    assert!(KarelCode::new("[".repeat(20000), SourceFormat::ModuleJson).is_err());
+}
+
+#[test]
+fn incremental_updates_rebuild_world_and_stack_in_both_directions() {
+    use karel_core::{Coord, language::Status};
+    let c = KarelCode::new(SRC.into(), SourceFormat::Pascal).unwrap();
+    for batch in [1, 2, 7, 100] {
+        let d = c.debug_xml(INPUT.into(), 100).unwrap();
+        let initial = karel_core::language::xml::input(INPUT).unwrap();
+        let mut w = initial.world;
+        let mut frames = Vec::<serde_json::Value>::new();
+        let mut reverse = false;
+        let mut depth_seen = false;
+        loop {
+            let update = if reverse {
+                d.rewind_update().unwrap()
+            } else {
+                d.advance_update(batch).unwrap()
+            };
+            frames.truncate(update.retained_frames as usize);
+            for call in update.frames {
+                frames.push(serde_json::json!({"name":call.name,"params":call.params,"values":call.values,"line":call.line}));
+            }
+            depth_seen |= !frames.is_empty();
+            for cell in update.cells {
+                w.set_beepers(Coord::from(cell.coord), cell.count.into())
+                    .unwrap();
+            }
+            w.set_karel(update.position.into(), update.direction.into())
+                .unwrap();
+            w.set_bag(update.bag.into());
+            let report: serde_json::Value =
+                serde_json::from_str(&d.report_json().unwrap()).unwrap();
+            assert_eq!(serde_json::to_value(&w).unwrap(), report["world"]);
+            assert_eq!(update.line, report["line"]);
+            assert_eq!(
+                update.finished,
+                report["status"] != serde_json::to_value(Status::Running).unwrap()
+            );
+            assert_eq!(
+                frames.iter().rev().cloned().collect::<Vec<_>>(),
+                serde_json::from_str::<Vec<serde_json::Value>>(&d.stack_json(100).unwrap())
+                    .unwrap()
+            );
+            assert_eq!(update.can_back, d.can_step_backward().unwrap());
+            if reverse && update.steps == 0 {
+                break;
+            }
+            if update.finished {
+                reverse = true;
+            }
+        }
+        assert!(depth_seen);
+        assert_eq!(w, karel_core::language::xml::input(INPUT).unwrap().world);
+    }
+}
+
+#[test]
+fn incremental_infinite_piles_breakpoints_and_fault_reversal() {
+    use karel_ffi::FfiBeeperCount::{Finite, Infinite};
+    let c = KarelCode::new(
+        "class program {program(){\npickbeeper();\nmove();\nturnoff();}}".into(),
+        SourceFormat::Java,
+    )
+    .unwrap();
+    let input = INPUT
+        .replace("mochilaKarel=\"0\"", "mochilaKarel=\"INFINITO\"")
+        .replace("xKarel=\"1\"", "xKarel=\"2\"");
+    let d = c.debug_xml(input, 8).unwrap();
+    d.set_breakpoints(vec![2]).unwrap();
+    assert!(d.advance_update(8).unwrap().paused);
+    let update = d.advance_update(2).unwrap();
+    assert_eq!(update.bag, Infinite);
+    assert_eq!(update.cells[0].count, Finite { count: 1 });
+    assert_eq!(update.cells[0].coord.x, 2);
+    assert_eq!(update.position.x, 3);
+    let d = c.debug_xml(INPUT.into(), 8).unwrap();
+    let failed = d.advance_update(3).unwrap();
+    assert_eq!(failed.fault.as_deref(), Some("EmptyBeeperCell"));
+    assert!(failed.finished && failed.cells.is_empty());
+    let undo = d.rewind_update().unwrap();
+    assert!(!undo.finished && undo.fault.is_none());
+}

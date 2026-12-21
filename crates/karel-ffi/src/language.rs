@@ -23,7 +23,7 @@ fn invalid(e: impl std::fmt::Display) -> SourceError {
 }
 fn decode(source: &str, format: SourceFormat) -> Result<Module, SourceError> {
     match format {
-        SourceFormat::ModuleJson => serde_json::from_str(source).map_err(invalid),
+        SourceFormat::ModuleJson => Module::from_json(source).map_err(invalid),
         SourceFormat::Pascal => parse(source, Dialect::Pascal).map_err(invalid),
         SourceFormat::Java => parse(source, Dialect::Java).map_err(invalid),
     }
@@ -108,6 +108,106 @@ impl KarelCode {
         ))))
     }
 }
+/// Incremental update for one synchronized client. Start from the original
+/// world and empty stack. Keep the first retained_frames calls (root first)
+/// and append frames. A zero count erases a pile. Reset the client's state
+/// on reset/replace_world. Do not mix with movement via the legacy API.
+#[derive(Debug, uniffi::Record)]
+pub struct DebugUpdate {
+    pub steps: u32,
+    pub position: FfiCoord,
+    pub direction: crate::FfiDirection,
+    pub bag: crate::FfiBeeperCount,
+    pub cells: Vec<crate::FfiCellBeepers>,
+    pub retained_frames: u32,
+    pub frames: Vec<DebugCall>,
+    pub line: u32,
+    pub finished: bool,
+    pub fault: Option<String>,
+    pub can_back: bool,
+    pub paused: bool,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct DebugCall {
+    pub name: String,
+    pub params: Vec<String>,
+    pub values: Vec<i32>,
+    pub line: u32,
+}
+
+struct Changes {
+    retained: usize,
+    transfers: (u64, u64),
+    cells: std::collections::BTreeMap<karel_core::Coord, karel_core::BeeperCount>,
+}
+impl Changes {
+    fn new(d: &Debugger) -> Self {
+        let c = &d.report().counters;
+        Self {
+            retained: d.stack_depth(),
+            transfers: (c.picks, c.puts),
+            cells: Default::default(),
+        }
+    }
+
+    fn observe(&mut self, d: &Debugger) {
+        self.retained = self.retained.min(d.stack_depth());
+        let r = d.report();
+        let transfers = (r.counters.picks, r.counters.puts);
+        // Pick and put each occupy their own visible statement. They never
+        // move Karel. Comparing counters also catches reverse and failed limits.
+        if self.transfers != transfers {
+            self.cells
+                .insert(r.world.karel_pos(), r.world.beepers_at_karel());
+            self.transfers = transfers;
+        }
+    }
+
+    fn finish(self, d: &Debugger, steps: u32) -> DebugUpdate {
+        use karel_core::language::{Fault, Status};
+        let r = d.report();
+        let fault = match r.status {
+            Status::Failed(Fault::Action(reason)) => Some(format!("{reason:?}")),
+            Status::Failed(reason) => Some(format!("{reason:?}")),
+            _ => None,
+        };
+        let mut frames: Vec<_> = d
+            .stack()
+            .rev()
+            .take(d.stack_depth() - self.retained)
+            .map(|call| DebugCall {
+                name: call.name.into(),
+                params: call.params.to_vec(),
+                values: call.values.to_vec(),
+                line: call.line,
+            })
+            .collect();
+        frames.reverse();
+        DebugUpdate {
+            steps,
+            position: r.world.karel_pos().into(),
+            direction: r.world.karel_dir().into(),
+            bag: r.world.karel_bag().into(),
+            cells: self
+                .cells
+                .into_iter()
+                .map(|(coord, count)| crate::FfiCellBeepers {
+                    coord: coord.into(),
+                    count: count.into(),
+                })
+                .collect(),
+            retained_frames: self.retained as u32,
+            frames,
+            line: r.line,
+            finished: r.status != Status::Running,
+            fault,
+            can_back: d.can_step_backward(),
+            paused: d.paused_at_breakpoint(),
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct KarelDebugger(Mutex<Debugger>);
 impl KarelDebugger {
@@ -128,6 +228,21 @@ impl KarelDebugger {
         Ok(())
     }
 
+    /// Advance up to limit steps, honoring the same breakpoints as run_steps.
+    pub fn advance_update(&self, limit: u32) -> Result<DebugUpdate, SourceError> {
+        let mut d = self.lock()?;
+        let mut changes = Changes::new(&d);
+        let steps = d.run_steps_observed(limit, |d| changes.observe(d));
+        Ok(changes.finish(&d, steps))
+    }
+    /// Undo one visible step, or return the unchanged state with zero steps.
+    pub fn rewind_update(&self) -> Result<DebugUpdate, SourceError> {
+        let mut d = self.lock()?;
+        let mut changes = Changes::new(&d);
+        let steps = u32::from(d.step_backward());
+        changes.observe(&d);
+        Ok(changes.finish(&d, steps))
+    }
     pub fn step_forward(&self) -> Result<bool, SourceError> {
         Ok(self.lock()?.step_forward())
     }

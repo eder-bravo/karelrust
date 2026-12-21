@@ -51,6 +51,7 @@ pub(super) fn link(module: &Module) -> Result<Image> {
         result: Type::Void,
         loops: vec![],
         image: Image {
+            batch_transfers: false,
             ops: Vec::with_capacity(capacity),
             lines: Vec::with_capacity(capacity),
             routines: Vec::with_capacity(module.functions.len()),
@@ -364,8 +365,29 @@ impl Linker<'_> {
                         } else {
                             0
                         };
-                        Op::Count.arg(end).extra(rotations)
+                        let hint = match &self.image.ops[test + 1..next as usize] {
+                            [i] if i.op == Op::Pick => Instruction::PICK_BATCH,
+                            [i] if i.op == Op::Put => Instruction::PUT_BATCH,
+                            [a, b] if a.op == Op::Pick && b.op == Op::Put => Instruction::PICK_PUT,
+                            [a, b] if a.op == Op::Put && b.op == Op::Pick => Instruction::PUT_PICK,
+                            _ if rotations < Instruction::PICK_PUT => rotations,
+                            _ => 0,
+                        };
+                        self.image.batch_transfers |= hint >= Instruction::PICK_PUT;
+                        Op::Count.arg(end).extra(hint)
                     } else {
+                        // A bare sensor and a single matching transfer only.
+                        // Keep the branch and body for debugging and fault tails.
+                        if test == start as usize + 1 && next as usize == test + 2 {
+                            let action = self.image.ops[test + 1].op;
+                            let sensor = &mut self.image.ops[test - 1];
+                            if sensor.op == Op::Read
+                                && matches!((sensor.arg, action), (6, Op::Pick) | (8, Op::Put))
+                            {
+                                sensor.arg |= Instruction::DRAIN;
+                                self.image.batch_transfers = true;
+                            }
+                        }
                         self.branch(test, end)
                     };
                     if repeat {

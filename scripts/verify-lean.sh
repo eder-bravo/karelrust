@@ -13,6 +13,7 @@ trap 'rm -rf "$out"' EXIT
   export LEAN_PATH="$out"
   lean -DwarningAsError=true -o "$out/Rotation.olean" Rotation.lean
   lean -DwarningAsError=true -o "$out/Engine.olean" Engine.lean
+  lean -DwarningAsError=true -o "$out/Transfers.olean" Transfers.lean
   lean -DwarningAsError=true -o "$out/Compiler.olean" Compiler.lean
   lean -DwarningAsError=true --run Vectors.lean > "$out/lean.txt"
 )

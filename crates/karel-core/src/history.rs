@@ -136,7 +136,12 @@ impl<E: Record, V: Copy> History<E, V> {
         {
             return false;
         }
-        self.values.extend(slice.iter().rev().copied());
+        // The common case is one overwritten loop counter.
+        if let [value] = slice {
+            self.values.push_back(*value);
+        } else {
+            self.values.extend(slice.iter().rev().copied());
+        }
         true
     }
     #[inline]

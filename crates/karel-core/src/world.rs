@@ -244,7 +244,12 @@ impl Walls {
     // rebuilding it when the editor toggles a wall at the threshold.
     fn index_if_needed(&mut self, width: u32, height: u32) {
         let cells = u64::from(width) * u64::from(height);
-        if self.edges.len() < 8 || cells > 10_000 {
+        // Keep the small-world policy. Above it cap the index at 2 MiB
+        // and amortize at most 32 bytes per edge (one edge per 128 cells).
+        if self.edges.len() < 8
+            || cells > 8_388_608
+            || (cells > 10_000 && self.edges.len() as u64 * 128 < cells)
+        {
             return;
         }
         let mut bits = vec![0; cells.div_ceil(32) as usize].into_boxed_slice();
@@ -300,6 +305,22 @@ struct WorldInput {
 impl TryFrom<WorldInput> for World {
     type Error = CoreError;
     fn try_from(input: WorldInput) -> Result<Self, Self::Error> {
+        Self::from_input(input, WorldBounds::default())
+    }
+}
+
+impl World {
+    /// Import a competition world with explicit bounds. The classroom
+    /// Deserialize contract still enforces the default 100 by 100 limit.
+    pub fn from_json_with_bounds(json: &str, bounds: WorldBounds) -> Result<Self, String> {
+        Self::from_input(
+            serde_json::from_str(json).map_err(|e| e.to_string())?,
+            bounds,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn from_input(input: WorldInput, bounds: WorldBounds) -> Result<Self, CoreError> {
         let WorldInput {
             width,
             height,
@@ -319,7 +340,7 @@ impl TryFrom<WorldInput> for World {
             walls: (!walls.is_empty()).then(|| Arc::new(Walls::new(walls))),
             pending: None,
         };
-        world.validate()?;
+        world.validate_with_bounds(bounds)?;
         if let Some(w) = &mut world.walls {
             Arc::make_mut(w).index_if_needed(width, height);
         }
@@ -815,6 +836,38 @@ impl World {
                 self.beepers.insert(self.karel_pos, n);
             }
         }
+    }
+    // Move only complete successful iterations. The scalar path handles
+    // the first failure, including empty-source precedence over overflow.
+    pub(crate) fn transfer_prefix(&mut self, pick: bool, limit: u32, requested: u64) -> u64 {
+        use BeeperCount::{Finite, Infinite};
+        let cell = self.beepers_at_karel();
+        let (src, dst) = if pick {
+            (cell, self.karel_bag)
+        } else {
+            (self.karel_bag, cell)
+        };
+        let mut n = requested;
+        if let Finite(v) = src {
+            n = n.min(u64::from(v));
+        }
+        if let Finite(v) = dst {
+            n = n.min(u64::from(limit.saturating_sub(v)));
+        }
+        if n == 0 {
+            return 0;
+        }
+        let rest = match src {
+            Finite(v) => Finite(v - n as u32),
+            Infinite => Infinite,
+        };
+        let total = match dst {
+            Finite(v) => Finite(v + n as u32),
+            Infinite => Infinite,
+        };
+        self.pending = Some(if pick { rest } else { total });
+        self.karel_bag = if pick { total } else { rest };
+        n
     }
     // The only cell a primitive can change is the one Karel currently occupies.
     #[inline(always)]

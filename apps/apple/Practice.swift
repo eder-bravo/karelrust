@@ -6,27 +6,6 @@ enum Stage: String, CaseIterable {
     case repair = "Repara", audit = "Audita", finish = "Recorrido completo"
 }
 
-enum Move: String, CaseIterable {
-    case forward = "Move", left = "TurnLeft", pick = "PickBeeper", put = "PutBeeper"
-
-    var title: String {
-        switch self {
-        case .forward: "Avanza"
-        case .left: "Gira a la izquierda"
-        case .pick: "Recoge"
-        case .put: "Deja"
-        }
-    }
-    var symbol: String {
-        switch self {
-        case .forward: "arrow.up"
-        case .left: "arrow.turn.up.left"
-        case .pick: "arrow.up.circle"
-        case .put: "arrow.down.circle"
-        }
-    }
-}
-
 // Both direct manipulation and planned instructions use the same Rust VM.
 enum Playground {
     static let start = FfiCoord(x: 2, y: 2), token = FfiCoord(x: 3, y: 2), goal = FfiCoord(x: 3, y: 4)

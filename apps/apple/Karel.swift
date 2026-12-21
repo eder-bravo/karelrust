@@ -28,6 +28,27 @@ func glyph(_ name: String, _ size: CGFloat) -> some View {
         .resizable().interpolation(.high).frame(width: size, height: size)
 }
 
+enum Move: String, CaseIterable {
+    case forward = "Move", left = "TurnLeft", pick = "PickBeeper", put = "PutBeeper"
+
+    var title: String {
+        switch self {
+        case .forward: "Avanza"
+        case .left: "Gira a la izquierda"
+        case .pick: "Recoge"
+        case .put: "Deja"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .forward: "arrow.up"
+        case .left: "arrow.turn.up.left"
+        case .pick: "arrow.up.circle"
+        case .put: "arrow.down.circle"
+        }
+    }
+}
+
 enum Rule: String, CaseIterable {
     case once = "if_pick_one", all = "while_pick_all", skip = "clear_all_except_last"
     var title: String {
@@ -389,6 +410,14 @@ struct KarelApp: App {
                     #endif
                 }
         }.defaultSize(width: 1060, height: 738)
+        #elseif os(iOS)
+        WindowGroup {
+            if CommandLine.arguments.contains(where: { ["--refuta","--classic","--play","--step","--faro"].contains($0) }) {
+                Mission()
+            } else {
+                FirstChallenge()
+            }
+        }
         #else
         WindowGroup { Mission() }
         #endif

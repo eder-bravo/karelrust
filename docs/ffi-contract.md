@@ -205,3 +205,22 @@ For production mobile builds, add the target triple (`--target aarch64-apple-ios
 `route_replay(rule, cells, large)` returns a bounded `FaroReplay` containing the grid dimensions, path, ordered frames, first defect, minimality and inconclusive flag. `large` selects the 7 × 7 map with 25 route cells. Setting it to false selects the classic 4 × 3 map with nine route cells. `faro_replay(rule, cells)` is the classic shortcut.
 
 The rule IDs are `if_pick_one`, `while_pick_all` and `clear_all_except_last`. Omit the optional cells to use the base map. Otherwise pass one count per path coordinate, in order. Each count must be 0, 1 or 2 and at least one cell must be nonempty. Each frame includes coordinates, orientation, remaining counts, bag and a short Spanish action label. The apps advance and rewind by indexing this immutable replay. The generic session remains available for arbitrary programs.
+
+## Incremental competition debugging
+
+A single synchronized client of `KarelDebugger` can use `advance_update(limit)` and
+`rewind_update()` for playback. Start with the original world and an empty call
+stack. Serialize calls and apply every returned `DebugUpdate` in order.
+
+- Replace the robot position, direction, bag, line and status. Use `steps` to
+  distinguish a stop from a successful step and `paused` to detect breakpoints.
+- Apply the final count of each listed cell. A finite zero clears the cell.
+  Keep infinity as a distinct value. Unlisted cells and walls stay unchanged.
+- Store calls from root to tip. Keep the first `retained_frames` and append
+  `frames` in order. The diagnostic `stack_json` lists the tip first.
+- After a reset or a world replacement, rebuild the local state. Mixing movement
+  through another API or discarding an update invalidates the local copy.
+  Reading `report_json` or `stack_json` for comparison does not move the debugger.
+
+The [integration tests](../crates/karel-ffi/tests/source.rs) compare incremental
+playback with complete reports. [Host measurements](transferencias.md) cover Swift.

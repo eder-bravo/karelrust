@@ -1189,6 +1189,14 @@ pub fn input(s: &str) -> Result<Case> {
 
 /// Read at most one byte beyond the XML size limit to detect oversized files.
 pub fn input_from_reader(reader: impl Read) -> Result<Case> {
+    read_bounded(reader, false)
+}
+
+/// The judge must never silently discard a misplaced pile or selector.
+pub fn input_strict_from_reader(reader: impl Read) -> Result<Case> {
+    read_bounded(reader, true)
+}
+fn read_bounded(reader: impl Read, strict: bool) -> Result<Case> {
     let mut bytes = Vec::new();
     reader
         .take(MAX_XML_BYTES as u64 + 1)
@@ -1197,7 +1205,10 @@ pub fn input_from_reader(reader: impl Read) -> Result<Case> {
     if bytes.len() > MAX_XML_BYTES {
         return Err("XML too large".into());
     }
-    input(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
+    read(
+        std::str::from_utf8(&bytes).map_err(|e| e.to_string())?,
+        strict,
+    )
 }
 
 /// For authoring: report out-of-bounds coordinates instead of clipping them.

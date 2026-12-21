@@ -174,3 +174,131 @@ fn judge_validates_rule_coordinates_before_any_stage() {
         })
     );
 }
+
+#[test]
+fn each_rule_rejects_its_own_counterexample() {
+    use Violation as V;
+    let start = Coord::new(1, 1);
+    let goal = Coord::new(1, 2);
+    let mut world = World::new(2, 2, start, North, Finite(0)).unwrap();
+    world.set_beepers(goal, Finite(3)).unwrap();
+    let move_only = java("move();");
+    let turn_only = java("turnleft();");
+    let pickup = java("move(); pickbeeper();");
+    let cases = [
+        (
+            &move_only,
+            Rule::Position { at: start },
+            V::Position {
+                expected: start,
+                actual: goal,
+            },
+        ),
+        (
+            &turn_only,
+            Rule::Direction { direction: North },
+            V::Direction {
+                expected: North,
+                actual: West,
+            },
+        ),
+        (
+            &move_only,
+            Rule::ReturnToStart,
+            V::Position {
+                expected: start,
+                actual: goal,
+            },
+        ),
+        (
+            &turn_only,
+            Rule::ReturnToStart,
+            V::Direction {
+                expected: North,
+                actual: West,
+            },
+        ),
+        (
+            &pickup,
+            Rule::Bag { count: Infinite },
+            V::Bag {
+                expected: Infinite,
+                actual: Finite(1),
+            },
+        ),
+        (
+            &pickup,
+            Rule::BeepersAt {
+                at: goal,
+                count: Finite(3),
+            },
+            V::Beepers {
+                at: goal,
+                expected: Finite(3),
+                actual: Finite(2),
+            },
+        ),
+        (
+            &pickup,
+            Rule::PreserveBeepers,
+            V::Beepers {
+                at: goal,
+                expected: Finite(3),
+                actual: Finite(2),
+            },
+        ),
+    ];
+    for (code, rule, violation) in cases {
+        let result = judge(&world, &[stage(code, &[rule])]).unwrap();
+        assert!(!result.passed, "{rule:?}");
+        assert_eq!(result.stages[0].violations, [violation]);
+    }
+}
+
+#[test]
+fn counter_rules_use_distinct_costs_and_allow_exact_limits() {
+    let world = World::new(2, 3, Coord::new(1, 1), North, Infinite).unwrap();
+    let code = java(
+        "move();move();turnleft();putbeeper();putbeeper();putbeeper();putbeeper();pickbeeper();pickbeeper();pickbeeper();",
+    );
+    for (counter, actual) in [
+        (Counter::Instructions, 10),
+        (Counter::Moves, 2),
+        (Counter::Turns, 1),
+        (Counter::Picks, 3),
+        (Counter::Puts, 4),
+    ] {
+        for max in [actual - 1, actual, actual + 1] {
+            let rule = Rule::CounterAtMost { counter, max };
+            let result = judge(&world, &[stage(&code, &[rule])]).unwrap();
+            assert_eq!(result.passed, max >= actual, "{rule:?}");
+            if max < actual {
+                assert_eq!(
+                    result.stages[0].violations,
+                    [Violation::Counter {
+                        counter,
+                        max,
+                        actual
+                    }]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn consumed_inputs_match_borrowed_inputs_for_all_stages() {
+    use karel_core::language::judge::judge_owned;
+    let start = Coord::new(1, 1);
+    let world = World::new(100, 100, start, North, Infinite).unwrap();
+    let move_only = java("move();");
+    let place = java("putbeeper();");
+    for rules in [&[Rule::ReturnToStart][..], &[Rule::PreserveBeepers], &[]] {
+        for stages in [
+            vec![stage(&place, rules)],
+            vec![stage(&move_only, &[]), stage(&place, rules)],
+        ] {
+            assert_eq!(judge_owned(world.clone(), &stages), judge(&world, &stages));
+        }
+    }
+}

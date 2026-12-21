@@ -10,7 +10,7 @@
   <a href="#probá-la-ruta-del-faro">Primer reto</a> ·
   <a href="#el-motor">Motor</a> ·
   <a href="#aplicaciones">Aplicaciones</a> ·
-  <a href="docs/aceptacion-motor.md">Auditoría</a>
+  <a href="docs/transferencias.md">Pruebas y rendimiento</a>
 </p>
 
 **Con KarelRust podés aprender a programar, probar un programa en distintos mapas y volver al paso donde falló.** El motor está escrito en Rust y funciona sin conexión a internet.
@@ -67,7 +67,9 @@ También podés [buscar un contraejemplo en laberintos de 3 × 3](docs/verificac
 
 En macOS, abrí **Explora** para conocer los controles. Después pasá a **Construye**, armá una secuencia con los botones y ejecutala. Podés reemplazar un paso, retroceder y volver a probar.
 
-En iOS y Android, abrí la Ruta del faro para probar **Predice** y **Refuta**. En Predice, elegí cuántos zumbadores va a recoger Karel y comprobá tu respuesta. En Refuta, cambiá el mapa para encontrar un caso donde falle la regla. [Guía para compilar y probar las aplicaciones](apps/README.md)
+En iOS, abrí **Ruta de recolección** o **Travesía 100 × 100**. Tocá una instrucción, agregá otra y avanzá paso a paso. Si una función se llama a sí misma, abrí la pila para ver qué valor recibió en cada llamada. Podés volver al inicio sin borrar lo que escribiste.
+
+En Android, probá **Predice** y **Refuta** en la Ruta del faro. En Predice, elegí cuántos zumbadores va a recoger Karel y comprobá tu respuesta. En Refuta, cambiá el mapa para encontrar un caso donde falle la regla. En iOS podés abrir esta misión con el argumento de inicio `--faro`. [Guía para compilar y probar las aplicaciones](apps/README.md)
 
 ## El motor
 
@@ -89,22 +91,32 @@ cargo run --locked --release -p karel-cli -- run fixtures/competition/recursion.
 cargo run --locked --release -p karel-cli -- format fixtures/competition/recursion.pas java
 ```
 
+También podés evaluar el programa [por reglas](fixtures/competition/recursion.rules.json). El juez comprueba la casilla final, la mochila y las casillas que había que limpiar. El reporte JSON incluye las reglas incumplidas y los contadores de cada fase.
+
+```bash
+cargo run --locked --release -p karel-cli -- judge fixtures/competition/recursion.in --rules fixtures/competition/recursion.rules.json fixtures/competition/recursion.pas
+```
+
 ## Cómo compruebo que funciona
 
-| Prueba | Resultado de la última revisión |
+Si Karel tiene que recoger cien zumbadores y el límite le permite recoger solo ocho, me interesa saber dónde se detuvo, cuántos recogió y qué quedó en el suelo. Comparo esos datos al ejecutar de corrido, al avanzar paso a paso y al volver atrás.
+
+En 741 mapas de 27 problemas de la OMI, los informes completos coincidieron con los de la versión anterior y con el depurador. El tiempo agregado de ejecución bajó de **124,63 a 107,47 ms** en una Mac con M4 Pro. Podés revisar [cómo hice la comparación](docs/transferencias.md) y ver [los 35 casos por separado](docs/rendimiento-transferencias.csv).
+
+| Prueba de esta revisión | Resultado |
 | --- | ---: |
-| Pruebas de Rust en desarrollo y en `release` | 155 de 155 en cada configuración |
+| Pruebas de Rust en desarrollo y en `release` | 173 de 173 en cada configuración |
 | Resultados de Lean contrastados con Rust | 36 844 de 36 844 |
 | Casos y traducciones de ReKarel-TestSuite | 551 de 551 |
 | Comparaciones fijas de XML y contadores con ReKarel | 202 de 202 |
-| Comparaciones generadas sin capturas | 100 000 de 100 000 |
+| Comparaciones generadas sin capturas | 10 000 de 10 000 |
 | Comparaciones generadas con capturas | 9 686 de 10 000 |
-| Fuzzing | 10 millones de ejecuciones del motor corregido sin fallos |
-| Mutaciones detectadas | 1 911 de 2 075 compilables (92,10 %) |
-| iPhone físico | 3 millones de ciclos de prueba desde Swift y UniFFI |
-| Emulador Android ARM64 | 50 000 ciclos de prueba del motor Rust |
+| Informes idénticos en ARM64 y x86_64 | 4 096 de 4 096 |
+| Fuzzing de la máquina virtual, el código fuente, XML y JSON | 200 000 ejecuciones sin fallos |
+| Mutaciones del juez detectadas | 25 de 25 compilables y 11 de 11 dirigidas |
+| Cobertura del núcleo | 97,20 % de líneas y 91,24 % de ramas |
 
-En la auditoría podés revisar la cobertura, los mutantes supervivientes y las mediciones de memoria. Quedan la prueba en un Android físico y el cotejo exhaustivo de las reglas. La revisión independiente fue automatizada. [Auditoría del motor](docs/aceptacion-motor.md)
+La [auditoría anterior](docs/aceptacion-motor.md) conserva los resultados de la campaña completa de mutaciones, los 10 millones de ejecuciones de fuzzing y las mediciones en iPhone físico y emulador Android. En esta revisión probé el puente de Swift y Kotlin en la Mac. Falta repetir las mediciones en teléfonos físicos.
 
 **Hay una diferencia conocida con ReKarel 3.1.0-beta.7.** En [este ejemplo](fuzz/seeds/source/snapshots.java), Karel debe girar tres veces y registrar su estado después de cada giro. ReKarel termina tras el primero. En KarelRust mantuve los tres giros porque registrar lo que ocurre debe dejar intacto el contador del ciclo. Si necesitás que ambos motores den el mismo veredicto, evitá usar `snapshot()` dentro de `iterate`.
 
@@ -128,7 +140,7 @@ python3 scripts/verify-audit.py
 | Probar mundos y programas desde la terminal | [Consola](crates/karel-cli) y [ejemplos](fixtures/competition) |
 | Compilar las aplicaciones de macOS, iOS y Android | [Guía de aplicaciones](apps/README.md) |
 | Usar el motor desde Swift o Kotlin | [Puente UniFFI](crates/karel-ffi) y [contrato de la interfaz](docs/ffi-contract.md) |
-| Revisar los límites y medir el rendimiento | [Informe técnico](docs/motor-competencia.md), [mediciones de la auditoría](docs/rendimiento-final.csv) y [script de comparación](scripts/compare-engine.py) |
+| Revisar los límites y medir el rendimiento | [Informe técnico](docs/motor-competencia.md), [mediciones actuales](docs/rendimiento-transferencias.csv) y [script de comparación](scripts/compare-engine.py) |
 
 ## Lo que sigue
 

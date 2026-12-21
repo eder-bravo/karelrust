@@ -539,6 +539,7 @@ fn exec_stmt<const EMIT: bool>(
             node_id,
             children_start,
             children_len,
+            ..
         } => {
             if children_len > 0
                 && let Err(reason) = push_frame(
@@ -737,18 +738,10 @@ fn turn_cost(program: &ValidatedProgram, body: StmtIdx, count: u32) -> Option<(u
     match arena.stmts[body.0 as usize] {
         FlatStmt::TurnLeft { .. } => Some((n, 2 * n, 2)),
         FlatStmt::Sequence {
-            children_start,
             children_len,
+            turns_only: true,
             ..
         } if children_len > 0 => {
-            let children = &arena.seq_children
-                [children_start as usize..(children_start + children_len) as usize];
-            if !children
-                .iter()
-                .all(|i| matches!(arena.stmts[i.0 as usize], FlatStmt::TurnLeft { .. }))
-            {
-                return None;
-            }
             let k = u64::from(children_len);
             Some((n * k, n.checked_mul(3 + 2 * k)?, 3))
         }

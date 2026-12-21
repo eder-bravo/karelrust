@@ -36,7 +36,11 @@ $icon
 </dict></plist>
 PLIST
 sources=(apps/apple/Karel.swift)
-if [[ "$dest" = mac ]]; then sources+=(apps/apple/Practice.swift apps/apple/Journey.swift); fi
+if [[ "$dest" = mac ]]; then
+    sources+=(apps/apple/Practice.swift apps/apple/Journey.swift)
+else
+    sources+=(apps/apple/FirstChallenge.swift apps/apple/ChallengeProgram.swift apps/apple/ChallengeEditor.swift)
+fi
 SDKROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" swiftc -parse-as-library -D DEBUG -target "$triple" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" -Xcc -fmodule-map-file="$src/karel_ffiFFI.modulemap" "$src/karel_ffi.swift" "${sources[@]}" "$lib/libkarel_ffi.a" -o "$exe/Karel"
 codesign -fs - "$bundle"
 echo "$bundle"

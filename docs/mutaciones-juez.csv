@@ -1,0 +1,31 @@
+result,mutation
+caught,crates/karel-core/src/language/judge.rs:125:20: delete ! in evaluate
+caught,crates/karel-core/src/language/judge.rs:128:40: replace + with * in evaluate
+caught,crates/karel-core/src/language/judge.rs:128:40: replace + with - in evaluate
+caught,crates/karel-core/src/language/judge.rs:129:38: replace + with * in evaluate
+caught,crates/karel-core/src/language/judge.rs:129:38: replace + with - in evaluate
+caught,crates/karel-core/src/language/judge.rs:150:26: replace == with != in evaluate
+caught,crates/karel-core/src/language/judge.rs:158:12: delete ! in evaluate
+caught,crates/karel-core/src/language/judge.rs:178:5: replace check with ()
+caught,crates/karel-core/src/language/judge.rs:181:19: replace != with == in check
+caught,crates/karel-core/src/language/judge.rs:185:19: replace != with == in check
+caught,crates/karel-core/src/language/judge.rs:189:19: replace != with == in check
+caught,crates/karel-core/src/language/judge.rs:206:23: replace != with == in check
+caught,crates/karel-core/src/language/judge.rs:20:9: replace Counter::value -> u64 with 0
+caught,crates/karel-core/src/language/judge.rs:20:9: replace Counter::value -> u64 with 1
+caught,crates/karel-core/src/language/judge.rs:212:21: replace > with < in check
+caught,crates/karel-core/src/language/judge.rs:212:21: replace > with == in check
+caught,crates/karel-core/src/language/judge.rs:212:21: replace > with >= in check
+caught,crates/karel-core/src/language/judge.rs:223:5: replace first_changed_beepers -> Option<Violation> with None
+caught,crates/karel-core/src/language/judge.rs:228:23: replace match guard a == b with false in first_changed_beepers
+caught,crates/karel-core/src/language/judge.rs:228:23: replace match guard a == b with true in first_changed_beepers
+caught,crates/karel-core/src/language/judge.rs:228:25: replace == with != in first_changed_beepers
+caught,crates/karel-core/src/language/judge.rs:78:28: replace == with != in StageResult::passed
+caught,crates/karel-core/src/language/judge.rs:78:48: replace && with || in StageResult::passed
+caught,crates/karel-core/src/language/judge.rs:78:9: replace StageResult::passed -> bool with false
+caught,crates/karel-core/src/language/judge.rs:78:9: replace StageResult::passed -> bool with true
+unviable,"crates/karel-core/src/language/judge.rs:109:5: replace judge -> Result<Judgment, JudgeError> with Ok(Default::default())"
+unviable,"crates/karel-core/src/language/judge.rs:115:5: replace judge_owned -> Result<Judgment, JudgeError> with Ok(Default::default())"
+unviable,"crates/karel-core/src/language/judge.rs:119:5: replace evaluate -> Result<Judgment, JudgeError> with Ok(Default::default())"
+unviable,crates/karel-core/src/language/judge.rs:125:17: replace && with || in evaluate
+unviable,crates/karel-core/src/language/judge.rs:223:5: replace first_changed_beepers -> Option<Violation> with Some(Default::default())

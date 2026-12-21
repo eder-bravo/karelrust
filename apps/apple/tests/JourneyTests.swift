@@ -1,7 +1,33 @@
-// Compile with -D JOURNEY_TEST alongside Karel.swift and Practice.swift.
+// Compile with -D JOURNEY_TEST alongside Karel.swift, Practice.swift and ChallengeProgram.swift.
 @main
 struct JourneyTests {
-    static func main() {
+    @MainActor static func main() throws {
+        for preset in ChallengePreset.allCases {
+            for batch: UInt32 in [1, 4, 100] {
+                let run = ChallengeRun(preset: preset)
+                for _ in 0..<2_000 where !run.stopped && run.error == nil {
+                    run.step(count: batch)
+                }
+                precondition(run.solved && run.calls.isEmpty && run.frame.position == run.map.goal)
+                run.back()
+                precondition(!run.stopped)
+                run.step()
+                precondition(run.solved)
+                run.restart()
+                precondition(run.frame.position == run.map.initial.position && run.delivered == 0)
+            }
+        }
+        var frame = ChallengeMap.route.initial
+        var world = ChallengeMap.route.config
+        world.karelBag = .infinite
+        world.beepers = [FfiCellBeepers(coord: world.karelPos, count: .infinite)]
+        let code = try KarelCode(source: "class program {program(){pickbeeper();turnoff();}}", format: .java)
+        let debugger = try code.debugWorld(world: world, budgetJson: nil, history: 10)
+        frame.apply(try debugger.advanceUpdate(limit: 1))
+        precondition(frame.bag == .infinite && frame.bagLabel == "∞")
+        precondition(frame.beepers.contains { $0.coord == world.karelPos && $0.count == .infinite })
+        print("Retos, retroceso e infinito OK")
+
         let l = Lesson()
         func execute() {
             l.play()

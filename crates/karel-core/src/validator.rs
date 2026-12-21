@@ -78,6 +78,7 @@ pub(crate) enum FlatStmt {
         node_id: Option<NodeId>,
         children_start: u32,
         children_len: u32,
+        turns_only: bool,
     },
     If {
         node_id: Option<NodeId>,
@@ -452,6 +453,9 @@ pub fn validate_program(
                     node_id: *node_id,
                     children_start: start as u32,
                     children_len: len as u32,
+                    turns_only: body
+                        .iter()
+                        .all(|stmt| matches!(stmt, Stmt::TurnLeft { .. })),
                 });
                 for (offset, child) in body.iter().enumerate().rev() {
                     stack.push(StmtTask {

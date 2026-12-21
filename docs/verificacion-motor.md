@@ -14,7 +14,7 @@ cargo test --locked -p karel-core --test contracts
 
 ## Qué demuestra Lean
 
-Lean 4.19 comprueba 20 teoremas en [Rotation.lean](../verification/Rotation.lean), [Engine.lean](../verification/Engine.lean) y [Compiler.lean](../verification/Compiler.lean).
+Lean 4.19 comprueba 24 teoremas en [Rotation.lean](../verification/Rotation.lean), [Engine.lean](../verification/Engine.lean), [Compiler.lean](../verification/Compiler.lean) y [Transfers.lean](../verification/Transfers.lean).
 
 | Parte del modelo | Propiedad demostrada |
 | --- | --- |
@@ -22,6 +22,7 @@ Lean 4.19 comprueba 20 teoremas en [Rotation.lean](../verification/Rotation.lean
 | Movimiento | Un paso válido permanece dentro del mundo y permite volver por la misma arista. Cualquier secuencia finita de intentos conserva una posición válida si cada rechazo deja al robot en su celda. |
 | Índice de muros | Dos aristas canónicas distintas tienen ubicaciones distintas. Cada índice cabe en el arreglo de palabras de 64 bits. |
 | Zumbadores | Un error conserva ambos depósitos. Se preserva el infinito y cualquier secuencia finita de recogidas y entregas en una celda conserva el total finito. |
+| Transferencias por lotes | Si hay suficientes zumbadores y espacio, moverlos de uno en uno equivale a restar y sumar el total. Tres cotas justifican el consumo de acciones, instrucciones y operaciones en ciclos contados, ciclos con sensor y pares de acciones inversas. |
 | Pila de llamadas | Cada llamada admitida respeta profundidad, memoria y argumentos. Su retorno inmediato recupera la pila anterior. La memoria del modelo coincide con la suma de los costos de los marcos para cualquier secuencia finita de llamadas y retornos. |
 | Lectura y salto | Para toda pila, valor leído y destino, la ejecución combinada da el mismo resultado que los dos pasos separados, incluidos los límites de valores y operaciones. El desplazamiento corto, si se usa, conserva el destino absoluto del salto. |
 | Condiciones | Para árboles arbitrarios de sensores puros con negación, conjunción y disyunción, la traducción a saltos conserva el destino y la secuencia exacta de lecturas. Se modelan continuaciones, sin desplazamientos físicos, costos ni llamadas con efectos. |

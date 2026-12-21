@@ -14,6 +14,10 @@ fun main() {
         KarelCode(src, SourceFormat.PASCAL).use { code ->
             check(code.matchesXml(xml, expected))
             code.debugXml(xml, 16u).use { d ->
+                val first = d.advanceUpdate(1u)
+                check(first.frames.size == 1 && first.retainedFrames == 0u)
+                val back = d.rewindUpdate()
+                check(back.steps == 1u && !back.canBack && back.retainedFrames == 0u)
                 d.setHistoryByteLimit(512u)
                 d.setBreakpoints(listOf(5u))
                 d.runSteps(100u)

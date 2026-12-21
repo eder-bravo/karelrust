@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 mod compile;
+mod json;
 pub mod judge;
 pub mod legacy;
 mod machine;
@@ -99,6 +100,7 @@ pub enum Expr {
 pub struct Code(Arc<Image>);
 #[derive(Debug)]
 struct Image {
+    batch_transfers: bool,
     ops: Vec<Instruction>,
     targets: Vec<Target>,
     lines: Vec<u32>,
@@ -166,6 +168,14 @@ impl Op {
     }
 }
 impl Instruction {
+    // Bit 5 lies outside the 0..24 sensor range. Only a matching
+    // while-loop may tag a read. Stepping always strips this hint.
+    const DRAIN: u32 = 1 << 5;
+    // Count hints above the rotation range identify transfer loops.
+    const PICK_PUT: u16 = u16::MAX - 3;
+    const PUT_PICK: u16 = u16::MAX - 2;
+    const PICK_BATCH: u16 = u16::MAX - 1;
+    const PUT_BATCH: u16 = u16::MAX;
     // Param-only hints for the immediately following unary operator.
     const PARAM_ZERO: u16 = 1;
     const PARAM_ADD: u16 = 2;

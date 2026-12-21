@@ -286,7 +286,7 @@ enum OutputDialect {
 }
 use karel_core::language::{
     self, Dialect, Module,
-    judge::{Judgment, Rule, Stage, judge},
+    judge::{Judgment, Rule, Stage, judge_owned},
     xml,
 };
 use std::{
@@ -302,7 +302,7 @@ fn source(path: &Path) -> Result<Module, String> {
     let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("");
     if extension == "json" {
-        return serde_json::from_str(&s).map_err(|e| e.to_string());
+        return Module::from_json(&s);
     }
     let dialect = if matches!(extension, "java" | "kj")
         || s.trim_start().starts_with("class ")
@@ -374,7 +374,7 @@ fn judge_files(input: &Path, rules: &Path, sources: &[PathBuf]) -> Result<Judgme
             sources.len()
         ));
     }
-    let case = read_case(input)?;
+    let case = xml::input_strict_from_reader(File::open(input).map_err(|e| e.to_string())?)?;
     let programs = sources
         .iter()
         .map(|path| source(path)?.into_code().map_err(|e| e.to_string()))
@@ -388,7 +388,7 @@ fn judge_files(input: &Path, rules: &Path, sources: &[PathBuf]) -> Result<Judgme
             rules,
         })
         .collect::<Vec<_>>();
-    judge(&case.world, &stages).map_err(|e| e.to_string())
+    judge_owned(case.world, &stages).map_err(|e| e.to_string())
 }
 
 fn write_judgment(judgment: Result<Judgment, String>) -> ExitCode {
